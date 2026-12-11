@@ -5,10 +5,11 @@ use image::{Rgba, RgbaImage};
 use std::collections::HashMap;
 use std::io::Read;
 use std::os::fd::OwnedFd;
-use zbus::zvariant::{DynamicType, Fd, OwnedValue, Value};
+use zbus::{Fd, OwnedVariant, Variant};
+use zbus::zvariant::DynamicType;
 
 const PATH: &str = "/org/kde/KWin/ScreenShot2";
-pub(super) const INTERFACE: &str = "org.kde.KWin.ScreenShot2";
+pub const INTERFACE: &str = "org.kde.KWin.ScreenShot2";
 
 struct CaptureRect {
     x: i32,
@@ -43,10 +44,10 @@ fn not_authorized() -> CmdError {
 }
 
 fn call<B: serde::Serialize + DynamicType>(
-    conn: &zbus::blocking::Connection,
+    conn: &dbus::Connection,
     method: &str,
     body: &B,
-) -> Result<HashMap<String, OwnedValue>, CmdError> {
+) -> Result<HashMap<String, OwnedVariant>, CmdError> {
     conn.call_method(Some(kwin::SERVICE), PATH, Some(INTERFACE), method, body)
         .and_then(|reply| reply.body().deserialize())
         .map_err(|e| {
@@ -65,7 +66,7 @@ fn call<B: serde::Serialize + DynamicType>(
         })
 }
 
-fn meta_u32(meta: &HashMap<String, OwnedValue>, key: &str) -> Result<u32, CmdError> {
+fn meta_u32(meta: &HashMap<String, OwnedVariant>, key: &str) -> Result<u32, CmdError> {
     meta.get(key)
         .and_then(|v| u32::try_from(&**v).ok())
         .ok_or_else(|| CmdError::os(format!("KWin's screenshot reply has no usable '{key}'")))
@@ -128,18 +129,18 @@ fn capture(target: &Target, cursor: bool) -> Result<RgbaImage, CmdError> {
         std::io::pipe().map_err(|e| CmdError::os(format!("could not create a pipe: {e}")))?;
     let pipe = Fd::from(OwnedFd::from(writer));
 
-    let mut options: HashMap<&str, Value> = HashMap::new();
-    options.insert("include-cursor", Value::from(cursor));
+    let mut options: HashMap<&str, Variant> = HashMap::new();
+    options.insert("include-cursor", Variant::from(cursor));
     // Not "native-resolution": on a scaled display that would return more
     // pixels than the logical coordinates every other command works in.
     let meta = match target {
         Target::Workspace => call(&conn, "CaptureWorkspace", &(options, pipe))?,
         Target::Monitor(name) => call(&conn, "CaptureScreen", &(*name, options, pipe))?,
         Target::Window(id) => {
-            options.insert("include-decoration", Value::from(true));
+            options.insert("include-decoration", Variant::from(true));
             // Without the shadow the image matches the window's frame
             // geometry, so image coordinates map straight onto the window.
-            options.insert("include-shadow", Value::from(false));
+            options.insert("include-shadow", Variant::from(false));
             call(&conn, "CaptureWindow", &(*id, options, pipe))?
         }
         Target::Region(r) => {

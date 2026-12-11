@@ -62,10 +62,19 @@ fn parse_words(tsv: &str) -> Vec<Word> {
         .collect()
 }
 
+/// Text as `best_run` compares it: lowercase, without spaces, which
+/// Tesseract often drops or adds in small UI text ("SoftTabs:4").
+fn squeeze(text: &str) -> String {
+    text.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect()
+}
+
 /// The shortest run of consecutive words on one line whose text contains
-/// `needle`, compared without regard to case.
+/// `needle`, compared without regard to case or spaces.
 fn best_run<'a>(words: &'a [Word], needle: &str) -> Option<&'a [Word]> {
-    let needle_lower = needle.to_lowercase();
+    let needle_lower = squeeze(needle);
+    if needle_lower.is_empty() {
+        return None;
+    }
     let mut best: Option<&[Word]> = None;
     for start in 0..words.len() {
         for end in start..words.len() {
@@ -73,7 +82,7 @@ fn best_run<'a>(words: &'a [Word], needle: &str) -> Option<&'a [Word]> {
                 break;
             }
             let run = &words[start..=end];
-            let text = run.iter().map(|w| w.text.to_lowercase()).collect::<Vec<_>>().join(" ");
+            let text: String = run.iter().map(|w| squeeze(&w.text)).collect();
             if text.contains(&needle_lower) {
                 if best.is_none_or(|b| run.len() < b.len()) {
                     best = Some(run);
@@ -100,6 +109,25 @@ fn matched(run: &[Word], origin: (i32, i32)) -> OcrMatch {
     }
 }
 
+/// How much the picture is enlarged for Tesseract, which reads text best
+/// when it is about 30 pixels tall and misses much of a 1x desktop's (menu
+/// bars, toolbars, status bars, around 10). Already large pictures, such as
+/// a HiDPI desktop's, are left as they are. A sharp filter matters: on a
+/// 1x KWrite window, a bilinear (triangle) one lost half of what
+/// Catmull-Rom finds.
+fn enlargement(width: u32, height: u32) -> u32 {
+    if width.max(height) <= 4096 { 2 } else { 1 }
+}
+
+/// Puts a word found in the enlarged picture back at its own size.
+fn shrink(word: &mut Word, factor: i32) {
+    let (right, bottom) = (word.x + word.w, word.y + word.h);
+    word.x /= factor;
+    word.y /= factor;
+    word.w = (right + factor - 1) / factor - word.x;
+    word.h = (bottom + factor - 1) / factor - word.y;
+}
+
 /// Reads the words in an area with Tesseract, plus the area's origin.
 fn recognize(
     monitor: Option<&str>,
@@ -109,8 +137,16 @@ fn recognize(
     let lang = language()?;
     let (img, origin_x, origin_y) = capture_raw(monitor, window, region)?;
 
+    let factor = enlargement(img.width(), img.height());
+    let gray = image::DynamicImage::from(img).into_luma8();
+    let gray = if factor > 1 {
+        image::imageops::resize(&gray, gray.width() * factor, gray.height() * factor, image::imageops::FilterType::CatmullRom)
+    } else {
+        gray
+    };
+
     let path = std::env::temp_dir().join(format!("guictl-ocr-{}.png", std::process::id()));
-    img.save(&path).map_err(|e| CmdError::os(format!("could not write the OCR input image: {e}")))?;
+    gray.save(&path).map_err(|e| CmdError::os(format!("could not write the OCR input image: {e}")))?;
     let output = Command::new("tesseract").arg(&path).args(["stdout", "-l", &lang, "tsv"]).output();
     let _ = std::fs::remove_file(&path);
     let output = output.map_err(missing)?;
@@ -121,7 +157,9 @@ fn recognize(
         )));
     }
 
-    Ok((parse_words(&String::from_utf8_lossy(&output.stdout)), (origin_x, origin_y)))
+    let mut words = parse_words(&String::from_utf8_lossy(&output.stdout));
+    words.iter_mut().for_each(|w| shrink(w, factor as i32));
+    Ok((words, (origin_x, origin_y)))
 }
 
 /// Finds `needle` on screen and returns its bounding box in absolute desktop
@@ -173,6 +211,8 @@ mod tests {
         let words = parse_words(TSV);
         let run = best_run(&words, "save as").unwrap();
         assert_eq!(run.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), ["Save", "As"]);
+        let run = best_run(&words, "saveas").unwrap();
+        assert_eq!(run.len(), 2);
         let run = best_run(&words, "COPY").unwrap();
         assert_eq!(run.len(), 1);
         assert_eq!(run[0].x, 100);
@@ -187,6 +227,18 @@ mod tests {
         assert_eq!(lines[0].text, "Save As Copy");
         assert_eq!((lines[0].x, lines[0].y, lines[0].w, lines[0].h), (1010, 10, 140, 20));
         assert_eq!(lines[1].text, "Save");
+    }
+
+    #[test]
+    fn enlarged_words_shrink_back_covering_them() {
+        let mut word = parse_words(TSV).remove(1); // 60,12 30x18
+        shrink(&mut word, 2);
+        assert_eq!((word.x, word.y, word.w, word.h), (30, 6, 15, 9));
+        word = Word { line: (1, 1, 1), text: String::new(), x: 3, y: 5, w: 4, h: 1 };
+        shrink(&mut word, 2);
+        assert_eq!((word.x, word.y, word.w, word.h), (1, 2, 3, 1));
+        assert_eq!(enlargement(1920, 1080), 2);
+        assert_eq!(enlargement(7680, 2160), 1);
     }
 
     #[test]

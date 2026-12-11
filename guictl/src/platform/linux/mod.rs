@@ -2,7 +2,7 @@
 //! talks to the compositor (KWin, or GNOME Shell through guictl's own
 //! extension) and the usual desktop services over D-Bus.
 
-mod dbus;
+pub(crate) mod dbus;
 mod gnome;
 mod kwin;
 mod mutter;
@@ -12,6 +12,7 @@ pub mod audio;
 pub mod brightness;
 pub mod clipboard;
 pub mod element;
+pub mod idle;
 pub mod input;
 pub mod keyboard;
 pub mod media;
@@ -32,15 +33,17 @@ pub const IMPLEMENTED: &[&str] = &[
     "media play/pause/next/previous", "media now-playing", "notify", "screenshot",
     "volume", "audio device list/set-default/enable/disable", "brightness",
     "element", "menu", "wait window", "wait element", "wait idle", "batch", "batch --stop-on-user-input", "capabilities", "ocr", "setup",
+    "sandbox",
 ];
 
 /// Implemented commands this machine can't run right now: the ones that need
-/// the accessibility bus, when nothing provides it, the one that needs to
+/// the accessibility bus, when nothing provides it and guictl can't start
+/// it, the one that needs to
 /// read the input devices, when this user isn't allowed to, and on GNOME the
 /// ones that need guictl's Shell extension, while it isn't running.
 pub fn unavailable() -> Vec<&'static str> {
     let mut missing = Vec::new();
-    if !element::bus_exists() {
+    if !element::bus_available() {
         missing.extend(["element", "menu", "wait element"]);
     }
     if !input::available() {
@@ -78,6 +81,14 @@ const GUIDE_KDE: &str = r#"ON THIS SYSTEM (Linux, KDE Plasma on Wayland)
   host), not guictl. If a command fails with code 4 "permission denied",
   tell the user to accept that dialog, then run the command again. Running
   guictl from another program may ask again.
+- If `guictl sandbox status` says "running", the user has set up a separate,
+  invisible desktop for agents. Put --sandbox on a command (or on a whole
+  batch) to run it there: nothing you do there reaches the user's screen,
+  mouse, keyboard or clipboard. Use it for work that needs none of the
+  user's own windows. It has its own home folder; `guictl sandbox push
+  <file>` copies a file in and prints its path there, `guictl sandbox pull
+  <path> <file>` copies one out. Files you name in a command (screenshot
+  --output, clipboard images) are handled for you.
 "#;
 
 const GUIDE_GNOME: &str = r#"ON THIS SYSTEM (Linux, GNOME on Wayland)
@@ -89,10 +100,11 @@ const GUIDE_GNOME: &str = r#"ON THIS SYSTEM (Linux, GNOME on Wayland)
   with code 4 "permission denied", tell the user to accept that dialog,
   then run the command again. Running guictl from another program may ask
   again.
-- Window ids are numbers. Workspace ids are positions (1 is the first), so
-  they change when a workspace before them goes away. GNOME normally adds
-  and removes workspaces itself and keeps one empty workspace at the end;
-  `workspace create` then hands back that one.
+- Window ids are numbers. Workspace ids look like "ws3" and stay the same
+  until the user logs out, even when GNOME removes a workspace before it
+  and the positions shift. GNOME normally adds and removes workspaces
+  itself and keeps one empty workspace at the end; `workspace create` then
+  hands back that one.
 "#;
 
 const GUIDE_SHARED: &str = r#"- A key or mouse button can't stay held between two guictl commands. Put
@@ -141,8 +153,10 @@ const GUIDE_SHARED: &str = r#"- A key or mouse button can't stay held between tw
   "Pro Audio", UCM ("HiFi") or Bluetooth profile.
 "#;
 
-const GUIDE_KDE_MONITORS: &str = r#"- `system status` can't say how long the computer has been idle, so it has
-  no "idle_ms": Wayland doesn't tell programs.
+const GUIDE_KDE_MONITORS: &str = r#"- `system status` prints "idle_ms", how long since the last mouse or
+  keyboard input, only once there has been some since guictl first ran
+  this session; until then it has none. Your own `mouse` and `keyboard`
+  commands count as input too.
 - `monitor set --position` can't be negative: KScreen keeps the desktop's
   top-left corner at 0,0. To put a monitor left of or above another, place
   it at 0,0 and move the others instead.

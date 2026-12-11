@@ -4,6 +4,8 @@ mod guide;
 mod mcp;
 mod output;
 mod platform;
+#[cfg(all(target_os = "linux", not(guictl_stub)))]
+mod sandbox;
 
 use clap::Parser;
 
@@ -33,6 +35,28 @@ fn main() {
                 std::process::exit(err.exit_code);
             }
         }
+    }
+    // `sandbox` itself and the guide run here; everything else is sent to
+    // the sandbox's server.
+    if cli.sandbox && !matches!(cli.command, cli::Command::Sandbox(_)) {
+        #[cfg(all(target_os = "linux", not(guictl_stub)))]
+        std::process::exit(sandbox::forward(cli.command, pretty));
+        #[cfg(not(all(target_os = "linux", not(guictl_stub))))]
+        {
+            let err = output::CmdError::unsupported("the sandbox is only available on Linux with KDE Plasma");
+            output::print_err(&err, pretty);
+            std::process::exit(err.exit_code);
+        }
+    }
+    // On Plasma, idle time is only known to a tracker that has been running
+    // since before it's asked for, so the first command of a session starts
+    // it. The tracker itself and the sandbox's server don't.
+    #[cfg(all(target_os = "linux", not(guictl_stub)))]
+    if !matches!(
+        cli.command,
+        cli::Command::System(cli::SystemCmd::IdleTracker) | cli::Command::Sandbox(cli::SandboxCmd::Serve { .. })
+    ) {
+        platform::os::idle::ensure_tracker();
     }
     match commands::dispatch(cli.command) {
         Ok(value) => {

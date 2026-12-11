@@ -2,8 +2,8 @@ use super::dbus;
 use crate::output::CmdError;
 use serde::Serialize;
 use std::collections::HashMap;
-use zbus::blocking::{Connection, Proxy};
-use zbus::zvariant::OwnedValue;
+use super::dbus::{Connection, Proxy};
+use zbus::OwnedVariant;
 
 const PREFIX: &str = "org.mpris.MediaPlayer2.";
 const PATH: &str = "/org/mpris/MediaPlayer2";
@@ -76,7 +76,7 @@ pub fn previous() -> Result<(), CmdError> {
     player_call("Previous")
 }
 
-fn text(meta: &HashMap<String, OwnedValue>, key: &str) -> Option<String> {
+fn text(meta: &HashMap<String, OwnedVariant>, key: &str) -> Option<String> {
     <&str>::try_from(&**meta.get(key)?).ok().map(str::to_string)
 }
 
@@ -84,7 +84,7 @@ pub fn now_playing() -> Result<NowPlaying, CmdError> {
     let conn = dbus::session()?;
     let name = current_player(&conn)?;
     let proxy = player_proxy(&conn, &name)?;
-    let meta: HashMap<String, OwnedValue> =
+    let meta: HashMap<String, OwnedVariant> =
         proxy.get_property("Metadata").map_err(dbus::err)?;
     let artist = meta
         .get("xesam:artist")

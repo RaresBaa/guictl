@@ -272,9 +272,9 @@ fn serve(port: u16) -> CmdResult {
 }
 
 type Job = Box<dyn FnOnce() + Send>;
-type Worker = mpsc::Sender<Job>;
+pub(crate) type Worker = mpsc::Sender<Job>;
 
-fn spawn_worker() -> Worker {
+pub(crate) fn spawn_worker() -> Worker {
     let (tx, rx) = mpsc::channel::<Job>();
     std::thread::spawn(move || {
         for job in rx {
@@ -286,7 +286,7 @@ fn spawn_worker() -> Worker {
     tx
 }
 
-fn on_worker<T: Send + 'static>(worker: &Worker, f: impl FnOnce() -> T + Send + 'static) -> Result<T, CmdError> {
+pub(crate) fn on_worker<T: Send + 'static>(worker: &Worker, f: impl FnOnce() -> T + Send + 'static) -> Result<T, CmdError> {
     let (tx, rx) = mpsc::channel();
     worker
         .send(Box::new(move || {
@@ -534,6 +534,8 @@ const INSTRUCTIONS_PREFACE: &str = "This server runs guictl commands on the comp
 Call the `guictl` tool with a command's arguments as a list, e.g. {\"args\": [\"window\", \"list\"]}; \
 add \"--help\" to see a command's flags. A failed command comes back as a tool error holding \
 {\"error\":{\"code\",\"message\"}}. `screenshot` without --output returns the image itself. \
+To act in the sandbox desktop (see the guide), start `args` with \"--sandbox\", or give guictl_batch \
+\"sandbox\": true. \
 Everything the guide below says about commands, stdout, and exit codes applies to these tool results.\n\n";
 
 fn initialize(params: &Value) -> Value {
@@ -566,7 +568,8 @@ fn tools() -> Value {
 [\"mouse\",\"click\",\"640\",\"400\"], [\"keyboard\",\"type\",\"hello world\"]. \
 Append \"--help\" to any command for its flags. Read the server's instructions, or run [\"guide\"], \
 before driving the desktop. `screenshot` without --output returns the picture as an image; \
-add --scale 0.5 on large desktops.\n\nCommands:{commands}"
+add --scale 0.5 on large desktops. Start `args` with \"--sandbox\" to run the command in the \
+sandbox desktop instead of on the user's screen.\n\nCommands:{commands}"
             ),
             "inputSchema": {
                 "type": "object",
@@ -599,6 +602,10 @@ are skipped as soon as someone touches the mouse or keyboard.",
                         "type": "boolean",
                         "description": "Skip the remaining steps once someone uses the mouse or keyboard",
                     },
+                    "sandbox": {
+                        "type": "boolean",
+                        "description": "Run the whole batch in the sandbox desktop instead of on the user's screen",
+                    },
                 },
                 "required": ["steps"],
             },
@@ -619,7 +626,8 @@ fn call_tool(params: &Value, worker: &Worker) -> Result<Value, (i64, String)> {
             let Some(steps) = steps else {
                 return Ok(tool_error(&CmdError::invalid_args("`steps` must be a list of argument lists")));
             };
-            Ok(run_batch(steps, arguments["stop_on_user_input"].as_bool().unwrap_or(false), worker))
+            let stop_on_user_input = arguments["stop_on_user_input"].as_bool().unwrap_or(false);
+            Ok(run_batch(steps, stop_on_user_input, arguments["sandbox"].as_bool().unwrap_or(false), worker))
         }
         _ => Err((-32602, format!("unknown tool: {name}"))),
     }
@@ -634,6 +642,12 @@ fn check_allowed(command: &Command) -> Result<(), CmdError> {
     match command {
         Command::Mcp(_) => Err(CmdError::invalid_args("`mcp` commands can't run inside the MCP server")),
         Command::Batch(_) => Err(CmdError::invalid_args("use the guictl_batch tool instead of `batch`")),
+        Command::System(crate::cli::SystemCmd::IdleTracker) => {
+            Err(CmdError::invalid_args("`system idle-tracker` is started by guictl itself"))
+        }
+        Command::Sandbox(crate::cli::SandboxCmd::Serve { .. }) => {
+            Err(CmdError::invalid_args("`sandbox serve` is started by the sandbox's own systemd"))
+        }
         Command::Screenshot(ScreenshotArgs { output: Some(o), .. }) if o == "-" => Err(CmdError::invalid_args(
             "leave out --output to get the screenshot back as an image",
         )),
@@ -666,6 +680,10 @@ fn run_command(argv: Vec<String>, worker: &Worker) -> Value {
         Err(Ok(help)) => return text_result(help),
         Err(Err(e)) => return tool_error(&e),
     };
+    // `sandbox` itself and the guide are answered here, like on the command line.
+    if cli.sandbox && !matches!(cli.command, Command::Sandbox(_) | Command::Guide) {
+        return run_in_sandbox(argv, &cli.command);
+    }
     match cli.command {
         Command::Guide => text_result(crate::guide::text()),
         Command::Screenshot(args) if args.output.is_none() => {
@@ -676,12 +694,7 @@ fn run_command(argv: Vec<String>, worker: &Worker) -> Value {
                         info["x"] = json!(x);
                         info["y"] = json!(y);
                     }
-                    json!({
-                        "content": [
-                            { "type": "image", "data": base64(&png), "mimeType": "image/png" },
-                            { "type": "text", "text": info.to_string() },
-                        ],
-                    })
+                    image_result(&png, info)
                 }
                 Err(e) => tool_error(&e),
             }
@@ -693,14 +706,71 @@ fn run_command(argv: Vec<String>, worker: &Worker) -> Value {
     }
 }
 
-fn run_batch(steps: Vec<Vec<String>>, stop_on_user_input: bool, worker: &Worker) -> Value {
+/// A command for the sandbox's server rather than this desktop. It goes
+/// over a socket, so it doesn't wait for the worker.
+#[cfg(all(target_os = "linux", not(guictl_stub)))]
+fn run_in_sandbox(argv: Vec<String>, command: &Command) -> Value {
+    let mut argv = crate::sandbox::without_flag(argv);
+    if matches!(command, Command::Screenshot(ScreenshotArgs { output: None, .. })) {
+        // Fetched like a screenshot to stdout, so it comes back as an image.
+        let end = argv.iter().position(|a| a == "--").unwrap_or(argv.len());
+        argv.splice(end..end, ["--output".to_owned(), "-".to_owned()]);
+    }
+    match crate::sandbox::run_one(&argv) {
+        Ok((mut info, Some(png))) => {
+            if let Some(info) = info.as_object_mut() {
+                info.remove("path");
+            }
+            image_result(&png, info)
+        }
+        Ok((value, None)) => text_result(value.to_string()),
+        Err(e) => tool_error(&e),
+    }
+}
+
+#[cfg(not(all(target_os = "linux", not(guictl_stub))))]
+fn run_in_sandbox(_argv: Vec<String>, _command: &Command) -> Value {
+    tool_error(&CmdError::unsupported("the sandbox is only available on Linux with KDE Plasma"))
+}
+
+#[cfg(all(target_os = "linux", not(guictl_stub)))]
+fn batch_in_sandbox(steps: Vec<Vec<String>>) -> CmdResult {
+    crate::sandbox::run_steps(steps)
+}
+
+#[cfg(not(all(target_os = "linux", not(guictl_stub))))]
+fn batch_in_sandbox(_steps: Vec<Vec<String>>) -> CmdResult {
+    Err(CmdError::unsupported("the sandbox is only available on Linux with KDE Plasma"))
+}
+
+fn run_batch(steps: Vec<Vec<String>>, stop_on_user_input: bool, sandbox: bool, worker: &Worker) -> Value {
     // Steps that don't parse are reported by the batch itself, in place.
     for argv in &steps {
         if let Some(Err(e)) = commands::parse_step(argv).ok().map(|cli| check_allowed(&cli.command)) {
             return tool_error(&e);
         }
     }
-    let result = on_worker(worker, move || -> CmdResult {
+    let result = if sandbox {
+        if stop_on_user_input {
+            return tool_error(&CmdError::invalid_args(
+                "stop_on_user_input has nothing to watch in the sandbox: nobody uses its mouse or keyboard",
+            ));
+        }
+        Ok(batch_in_sandbox(steps))
+    } else {
+        batch_here(steps, stop_on_user_input, worker)
+    };
+    match result.and_then(|r| r) {
+        Ok(value) => {
+            let failed = value["all_ok"] == false;
+            json!({ "content": [{ "type": "text", "text": value.to_string() }], "isError": failed })
+        }
+        Err(e) => tool_error(&e),
+    }
+}
+
+fn batch_here(steps: Vec<Vec<String>>, stop_on_user_input: bool, worker: &Worker) -> Result<CmdResult, CmdError> {
+    on_worker(worker, move || -> CmdResult {
         // One watch for the server's life: each one starts threads that
         // listen to the input devices until the process ends.
         thread_local! {
@@ -717,14 +787,16 @@ fn run_batch(steps: Vec<Vec<String>>, stop_on_user_input: bool, worker: &Worker)
             watch.take(); // forget input from before this batch
             Ok(commands::run_steps(steps, Some(watch)))
         })
-    });
-    match result.and_then(|r| r) {
-        Ok(value) => {
-            let failed = value["all_ok"] == false;
-            json!({ "content": [{ "type": "text", "text": value.to_string() }], "isError": failed })
-        }
-        Err(e) => tool_error(&e),
-    }
+    })
+}
+
+fn image_result(png: &[u8], info: impl Serialize) -> Value {
+    json!({
+        "content": [
+            { "type": "image", "data": base64(png), "mimeType": "image/png" },
+            { "type": "text", "text": serde_json::to_string(&info).unwrap_or_default() },
+        ],
+    })
 }
 
 fn text_result(text: String) -> Value {
@@ -783,6 +855,9 @@ mod tests {
         assert!(refused(&["mcp", "stop"]));
         assert!(refused(&["batch", "--lines"]));
         assert!(refused(&["screenshot", "--output", "-"]));
+        assert!(refused(&["--sandbox", "screenshot", "--output", "-"]));
+        assert!(refused(&["sandbox", "serve"]));
+        assert!(!refused(&["--sandbox", "window", "list"]));
         assert!(!refused(&["window", "list"]));
         assert!(!refused(&["screenshot"]));
         assert!(matches!(parse(&["window".into(), "--help".into()]), Err(Ok(_))));

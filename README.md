@@ -109,14 +109,14 @@ Screenshots and OCR are still there for apps that expose nothing.
 |---|---|---|---|
 | Screenshots, OCR | ✓ | ✓ | ✓ |
 | Mouse and keyboard | ✓ | ✓ | ✓ |
-| Windows | ✓ | ✓ | ✓, without "not responding" |
+| Windows | ✓ | ✓ | ✓ |
 | UI elements, menus | ✓ | ✓ | ✓ |
 | Clipboard | ✓ | ✓ | ✓ |
 | Launch, open | ✓ | ✓ | ✓ |
 | Monitors | ✓; power and brightness need DDC/CI | ✓; power only with one monitor | Changes aren't saved; power only with one monitor |
 | Sound and media | ✓ | ✓ | ✓ |
-| Virtual desktops | Windows 10 only | ✓ | ✓; ids are positions |
-| System | ✓ | ✓, without idle time | ✓ |
+| Virtual desktops | Windows 10 only | ✓ | ✓ |
+| System | ✓ | ✓ | ✓ |
 | Batches | ✓ | ✓; stopping on user input needs the `input` group | ✓; stopping on user input needs the `input` group |
 | MCP server | ✓ | ✓ | ✓ |
 | `--elevate` | ✓ | — | — |
@@ -269,6 +269,57 @@ temp directory (`$XDG_RUNTIME_DIR` on Linux). `--elevate` isn't available
 through the server: to drive administrator windows on Windows, start the
 server from an administrator terminal.
 
+## A sandbox desktop for agents (Linux, KDE Plasma)
+
+An agent working on your screen takes your mouse, keyboard and focus. The
+sandbox gives it a desktop of its own instead: an invisible Plasma desktop
+belonging to a separate user, `guictl`, where it can start apps and work
+with them while you keep using the computer.
+
+```
+sudo guictl sandbox create            # once; --size 2560x1440 to change its size
+guictl --sandbox launch kwrite --wait-window
+guictl --sandbox screenshot -o shot.png
+guictl sandbox push report.pdf        # copies it in, prints its path there
+guictl sandbox pull /var/lib/guictl-sandbox/home/files/out.txt out.txt
+sudo guictl sandbox delete            # removes the user and everything it ran
+```
+
+`--sandbox` works on every command and on a whole `batch`. Files a command
+reads or writes on your side (`screenshot --output`, `clipboard set --image`,
+`clipboard get --image --output`, `batch --file`) are carried across for you.
+Through the MCP server, start a `guictl` tool call's `args` with `"--sandbox"`,
+or give `guictl_batch` `"sandbox": true`.
+
+How it works: `create` adds a system user with its home in
+`/var/lib/guictl-sandbox`, and turns on lingering for it, so its systemd runs
+from boot without anyone logging in. That systemd starts a headless KWin
+(`kwin_wayland --virtual`), and KWin starts guictl's server inside it. So the
+sandbox has its own session bus, portals, accessibility bus, clipboard and
+PipeWire (where the system doesn't provide the accessibility bus, as on NixOS
+without its AT-SPI service, the server starts one itself, so `element` and
+`menu` work in the sandbox either way). It has no access to your sound card, and with your home closed to
+other users (the usual `700`), none to your files. Your commands reach the
+server through a socket that only your account may use: the server checks
+who connects, and answers only the account that ran `sudo guictl sandbox
+create` (and root). Since nobody could answer Plasma's remote-control dialog
+in a desktop nobody sees, the server allows its own input in the sandbox
+user's portal permissions (the list KDE's own remote desktop server uses);
+that permission covers the sandbox desktop and nothing else.
+
+Things to know:
+
+- `create` and `delete` need root, since they add and remove a user; nothing
+  else does. Run `create` again to resize the sandbox, or to repair it after
+  updating guictl.
+- The sandbox can't put the computer to sleep, and `setup`, `mcp` and
+  `--stop-on-user-input` aren't available in it.
+- Apps that allow one copy per user (Firefox, VS Code) run a separate copy
+  there, with the sandbox user's own profile: logged out of everything.
+- On NixOS with `users.mutableUsers = false`, a rebuild removes the user, so
+  run `create` again afterwards.
+- GNOME isn't supported yet.
+
 ## Safety
 
 An agent using guictl can do anything you could do at the keyboard: close
@@ -305,7 +356,7 @@ common way to manage windows or capture the screen.
 
 A normal Plasma or GNOME install already has everything except OCR, and on
 Plasma clipboard images. NixOS also lacks the accessibility service under
-Plasma; see [With Nix](#with-nix) for its module. Package names are Arch's.
+Plasma; guictl starts it itself, or see [With Nix](#with-nix) for its module. Package names are Arch's.
 
 On Arch, the things to add are:
 
@@ -419,9 +470,6 @@ expose their controls.
 | Windows | `monitor power`, `brightness` | Need DDC/CI, so they don't work on most laptop panels or on monitors with DDC/CI switched off. |
 | Linux | `monitor power` | Works only while a single monitor is attached: Plasma and GNOME both switch every monitor at once. |
 | Linux (GNOME) | `monitor set` | Not saved: lasts until a monitor is plugged in or out or the next login. |
-| Linux (GNOME) | `window list` | Never reports `not_responding`. |
-| Linux (GNOME) | `workspace` | GNOME gives workspaces no ids, so guictl uses their position, which changes when GNOME removes an empty workspace before it (it does so by itself, unless dynamic workspaces are turned off). |
-| Linux (Plasma) | `system status` | No `idle_ms`: Plasma doesn't tell programs how long the user has been idle. |
 
 ## Building
 
@@ -439,6 +487,27 @@ cargo test
 
 runs the unit tests. They cover the logic that needs no desktop (argument
 parsing, ids, regions, monitor modes, OCR text matching) and run anywhere.
+
+### Testing on GNOME or Plasma without installing them
+
+`nix/gnome-test.nix` boots GNOME in a QEMU virtual machine (it needs KVM) and
+does what a person would: logs in, runs `guictl setup`, accepts GNOME's
+Remote Desktop dialog, logs in again so GNOME Shell loads the extension, then
+drives GNOME Text Editor with `launch`, `keyboard`, `ocr`, `screenshot`,
+`element`, `clipboard`, `window` and `wait`. `nix/plasma-test.nix` does the
+same on KDE Plasma 6 with KWrite, accepting Plasma's Remote Control dialog
+instead (no second login: Plasma needs no extension).
+
+```
+nix build .#checks.x86_64-linux.gnome -L      # screenshots end up in ./result
+nix run .#checks.x86_64-linux.gnome.driverInteractive
+nix build .#checks.x86_64-linux.plasma -L     # the same for Plasma
+```
+
+The second command opens a Python prompt with the VM's window on screen:
+`start_all()` boots it, `test_script()` runs the whole test, and
+`machine.succeed(...)` runs a command in it as root. The test builds the guictl
+in this checkout, so git-add new files first: a flake sees only tracked files.
 
 On an operating system other than Windows or Linux guictl still builds, and
 every command that touches the desktop fails with an `unsupported` error

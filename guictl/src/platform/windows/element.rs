@@ -1,7 +1,8 @@
 use crate::cli::MouseButton;
 use crate::output::CmdError;
 use serde::Serialize;
-use windows::core::{BSTR, VARIANT};
+use windows::core::BSTR;
+use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::Foundation::{E_INVALIDARG, HWND, POINT};
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
 use windows::Win32::UI::Accessibility::{
@@ -65,13 +66,13 @@ pub(super) fn automation() -> Result<IUIAutomation, CmdError> {
 
 unsafe fn element_name(el: &IUIAutomationElement) -> String {
     unsafe {
-        el.CurrentName().map(|b| b.to_string()).unwrap_or_default()
+        el.CurrentName().map(|b| b.display().to_string()).unwrap_or_default()
     }
 }
 
 unsafe fn element_role(el: &IUIAutomationElement) -> String {
     unsafe {
-        el.CurrentLocalizedControlType().map(|b| b.to_string()).unwrap_or_default()
+        el.CurrentLocalizedControlType().map(|b| b.display().to_string()).unwrap_or_default()
     }
 }
 
@@ -93,7 +94,7 @@ unsafe fn element_state(el: &IUIAutomationElement) -> (Option<String>, Option<bo
                 .and_then(|p| p.CurrentValue())
                 .ok()
                 .map(|b| {
-                    let text = b.to_string();
+                    let text = b.display().to_string();
                     match text.char_indices().nth(MAX_VALUE_CHARS) {
                         Some((cut, _)) => format!("{}…", &text[..cut]),
                         None => text,
@@ -529,7 +530,7 @@ unsafe fn select_by_value(id: &str, el: &IUIAutomationElement, wanted: &str) -> 
         let pattern = el
             .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
             .map_err(|_| CmdError::unsupported("this dropdown shows neither its items nor its value"))?;
-        let value = || pattern.CurrentValue().map(|b| b.to_string()).unwrap_or_default();
+        let value = || pattern.CurrentValue().map(|b| b.display().to_string()).unwrap_or_default();
         if !pattern.CurrentIsReadOnly().is_ok_and(|r| r.as_bool())
             && pattern.SetValue(&BSTR::from(wanted)).is_ok()
             && settle(|| value().eq_ignore_ascii_case(wanted))
@@ -630,7 +631,7 @@ pub fn set_value(id: &str, value: f64) -> Result<f64, CmdError> {
         }
         if let Ok(pattern) = el.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) {
             pattern.SetValue(&BSTR::from(value.to_string())).map_err(|e| refused(value, e))?;
-            let now = || pattern.CurrentValue().ok().and_then(|b| b.to_string().trim().parse::<f64>().ok());
+            let now = || pattern.CurrentValue().ok().and_then(|b| b.display().to_string().trim().parse::<f64>().ok());
             settle(|| now() == Some(value));
             return now().ok_or_else(|| {
                 CmdError::os("the control took the value but doesn't report a number; check it with `element list`")
@@ -644,11 +645,11 @@ pub fn text_get(id: &str) -> Result<String, CmdError> {
     let el = resolve(id)?;
     unsafe {
         if let Ok(pattern) = el.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) {
-            return pattern.CurrentValue().map(|b| b.to_string()).map_err(|e| CmdError::os(e.to_string()));
+            return pattern.CurrentValue().map(|b| b.display().to_string()).map_err(|e| CmdError::os(e.to_string()));
         }
         if let Ok(pattern) = el.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) {
             let range = pattern.DocumentRange().map_err(|e| CmdError::os(e.to_string()))?;
-            return range.GetText(-1).map(|b| b.to_string()).map_err(|e| CmdError::os(e.to_string()));
+            return range.GetText(-1).map(|b| b.display().to_string()).map_err(|e| CmdError::os(e.to_string()));
         }
     }
     Err(CmdError::unsupported(

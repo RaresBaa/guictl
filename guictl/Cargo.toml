@@ -1,6 +1,6 @@
 [package]
 name = "guictl"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 license = "MIT"
 description = "Control a desktop GUI from the command line, for AI agents."
@@ -16,11 +16,16 @@ serde_json = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "gif"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-zbus = "5"
+zbus = "6"
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-core = "0.58"
-windows = { version = "0.58", features = [
+windows-core = "0.101"
+windows = { version = "0.101", features = [
+    "std",
+    "Win32_System_Variant",
+    "Win32_System_Com_StructuredStorage",
     "Win32_Foundation",
     "Win32_Security",
     "Win32_UI_WindowsAndMessaging",

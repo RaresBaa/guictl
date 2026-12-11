@@ -6,13 +6,13 @@ use super::monitor::MonitorInfo;
 use crate::output::CmdError;
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use zbus::zvariant::{OwnedValue, Value as ZValue};
+use zbus::{OwnedVariant, Variant as ZValue};
 
 const SERVICE: &str = "org.gnome.Mutter.DisplayConfig";
 const PATH: &str = "/org/gnome/Mutter/DisplayConfig";
 const INTERFACE: &str = "org.gnome.Mutter.DisplayConfig";
 
-type Props = HashMap<String, OwnedValue>;
+type Props = HashMap<String, OwnedVariant>;
 /// Connector, vendor, product, serial.
 type Spec = (String, String, String, String);
 /// Id, width, height, refresh rate, preferred scale, supported scales, properties.
@@ -313,7 +313,7 @@ fn backlights() -> Result<Option<(u32, Vec<Backlight>)>, CmdError> {
         // An older Mutter without the property.
         return Ok(None);
     };
-    let value: OwnedValue = reply.body().deserialize().map_err(dbus::err)?;
+    let value: OwnedVariant = reply.body().deserialize().map_err(dbus::err)?;
     let (serial, entries): (u32, Vec<Props>) = value
         .try_clone()
         .ok()
@@ -356,7 +356,7 @@ fn gsd_brightness() -> Result<i32, CmdError> {
             &(GSD_INTERFACE, "Brightness"),
         )
         .map_err(|_| no_brightness())?;
-    let value: OwnedValue = reply.body().deserialize().map_err(dbus::err)?;
+    let value: OwnedVariant = reply.body().deserialize().map_err(dbus::err)?;
     i32::try_from(&*value).ok().filter(|b| *b >= 0).ok_or_else(no_brightness)
 }
 
@@ -408,7 +408,7 @@ mod tests {
     use super::*;
 
     fn props(pairs: &[(&str, bool)]) -> Props {
-        pairs.iter().map(|(k, v)| (k.to_string(), OwnedValue::from(*v))).collect()
+        pairs.iter().map(|(k, v)| (k.to_string(), OwnedVariant::from(*v))).collect()
     }
 
     fn sample(transform: u32, scale: f64) -> State {

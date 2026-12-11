@@ -13,6 +13,9 @@ pub struct Cli {
     /// Indent JSON output instead of printing it compact on one line
     #[arg(long, global = true)]
     pub pretty: bool,
+    /// Run this command in the sandbox desktop (`guictl sandbox create`) instead of on the user's screen
+    #[arg(long, global = true)]
+    pub sandbox: bool,
     /// Run this command as administrator; shows a prompt the person has to answer, on every run
     #[cfg(all(windows, not(guictl_stub)))]
     #[arg(long, global = true)]
@@ -91,6 +94,9 @@ pub enum Command {
     /// Serve guictl to AI clients over MCP (HTTP on 127.0.0.1), in the background
     #[command(subcommand)]
     Mcp(McpCmd),
+    /// A separate, invisible desktop for agents, run by its own user (Linux, KDE Plasma)
+    #[command(subcommand)]
+    Sandbox(SandboxCmd),
 }
 
 /// Parses a pixel coordinate. Positions computed from scaled screenshots or
@@ -695,6 +701,9 @@ pub enum SystemCmd {
         #[arg(long, value_name = "MS")]
         duration: Option<u64>,
     },
+    /// Track how long since the last input, for `status`; started by guictl itself on Plasma, not by hand
+    #[command(hide = true)]
+    IdleTracker,
 }
 
 #[derive(Args)]
@@ -747,6 +756,44 @@ pub struct McpServeArgs {
     /// Port to listen on; the server only accepts connections from this computer (127.0.0.1)
     #[arg(long, default_value_t = 47800)]
     pub port: u16,
+}
+
+// ---- sandbox ----
+
+#[derive(Subcommand)]
+pub enum SandboxCmd {
+    /// Set up the sandbox: its user, its headless desktop and the server that runs commands there. Needs sudo; run again to repair or resize it
+    Create {
+        /// The sandbox desktop's size in pixels
+        #[arg(long, value_name = "WxH", default_value = "1920x1080")]
+        size: String,
+    },
+    /// Remove the sandbox: stop everything it runs and delete its user and files. Needs sudo
+    Delete,
+    /// Tell whether the sandbox exists and is running
+    Status,
+    /// Copy a file into the sandbox; prints where it landed there
+    Push {
+        /// The file to copy
+        file: String,
+        /// The name to give it in the sandbox's files folder [default: the file's own name]
+        #[arg(long, value_name = "NAME")]
+        name: Option<String>,
+    },
+    /// Copy a file out of the sandbox
+    Pull {
+        /// The file's path in the sandbox, as `push` or a command printed it
+        path: String,
+        /// Where to write it here
+        output: String,
+    },
+    /// Run the sandbox's server; started by the sandbox user's systemd, not by hand
+    #[command(hide = true)]
+    Serve {
+        /// Set on the copy that KWin starts inside the sandbox desktop
+        #[arg(long)]
+        inner: bool,
+    },
 }
 
 // ---- agent-specific ----

@@ -34,8 +34,8 @@ pub struct WindowInfo {
     /// an answer.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub blocked: bool,
-    /// True once KWin has found the program not answering: frozen, or busy
-    /// for several seconds. KWin only finds out when it needs an answer, so a
+    /// True once KWin or Mutter has found the program not answering: frozen,
+    /// or busy for several seconds. They only find out when they need an answer, so a
     /// missing flag doesn't prove the program is well.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub not_responding: bool,
@@ -87,6 +87,9 @@ struct GnomeWindow {
     active: bool,
     owner: String,
     modal: bool,
+    /// Missing from an extension older than this field.
+    #[serde(default)]
+    unresponsive: bool,
 }
 
 impl GnomeWindow {
@@ -114,7 +117,7 @@ impl GnomeWindow {
             active: self.active,
             owner: self.owner,
             modal: self.modal,
-            unresponsive: false,
+            unresponsive: self.unresponsive,
         }
     }
 }

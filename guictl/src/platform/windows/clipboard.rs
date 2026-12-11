@@ -1,6 +1,6 @@
 use crate::output::CmdError;
 use image::RgbaImage;
-use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND};
+use windows::Win32::Foundation::{HANDLE, HGLOBAL};
 use windows::Win32::Graphics::Gdi::{BITMAPINFOHEADER, BI_BITFIELDS, BI_RGB};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
@@ -10,7 +10,7 @@ use windows::Win32::System::Ole::{CF_DIB, CF_UNICODETEXT};
 
 pub fn get_text() -> Result<String, CmdError> {
     unsafe {
-        OpenClipboard(HWND::default()).map_err(|e| CmdError::os(e.to_string()))?;
+        OpenClipboard(None).map_err(|e| CmdError::os(e.to_string()))?;
         let result = (|| -> Result<String, CmdError> {
             let handle = GetClipboardData(CF_UNICODETEXT.0 as u32)
                 .map_err(|e| CmdError::os(e.to_string()))?;
@@ -38,7 +38,7 @@ pub fn get_text() -> Result<String, CmdError> {
 /// Paint, browsers) puts on the clipboard.
 pub fn get_image(path: &str) -> Result<(), CmdError> {
     unsafe {
-        OpenClipboard(HWND::default()).map_err(|e| CmdError::os(e.to_string()))?;
+        OpenClipboard(None).map_err(|e| CmdError::os(e.to_string()))?;
         let result = (|| -> Result<(), CmdError> {
             let handle =
                 GetClipboardData(CF_DIB.0 as u32).map_err(|e| CmdError::os(e.to_string()))?;
@@ -172,7 +172,7 @@ pub fn set_image(path: &str) -> Result<(), CmdError> {
     }
 
     unsafe {
-        OpenClipboard(HWND::default()).map_err(|e| CmdError::os(e.to_string()))?;
+        OpenClipboard(None).map_err(|e| CmdError::os(e.to_string()))?;
         let result = (|| -> Result<(), CmdError> {
             EmptyClipboard().map_err(|e| CmdError::os(e.to_string()))?;
             let total = header_bytes.len() + pixels.len();
@@ -188,7 +188,7 @@ pub fn set_image(path: &str) -> Result<(), CmdError> {
                 pixels.len(),
             );
             let _ = GlobalUnlock(hmem);
-            SetClipboardData(CF_DIB.0 as u32, HANDLE(hmem.0))
+            SetClipboardData(CF_DIB.0 as u32, Some(HANDLE(hmem.0)))
                 .map_err(|e| CmdError::os(e.to_string()))?;
             Ok(())
         })();
@@ -199,7 +199,7 @@ pub fn set_image(path: &str) -> Result<(), CmdError> {
 
 pub fn set_text(text: &str) -> Result<(), CmdError> {
     unsafe {
-        OpenClipboard(HWND::default()).map_err(|e| CmdError::os(e.to_string()))?;
+        OpenClipboard(None).map_err(|e| CmdError::os(e.to_string()))?;
         let result = (|| -> Result<(), CmdError> {
             EmptyClipboard().map_err(|e| CmdError::os(e.to_string()))?;
             let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
@@ -211,7 +211,7 @@ pub fn set_text(text: &str) -> Result<(), CmdError> {
             }
             std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
             let _ = GlobalUnlock(hmem);
-            SetClipboardData(CF_UNICODETEXT.0 as u32, HANDLE(hmem.0))
+            SetClipboardData(CF_UNICODETEXT.0 as u32, Some(HANDLE(hmem.0)))
                 .map_err(|e| CmdError::os(e.to_string()))?;
             Ok(())
         })();

@@ -13,9 +13,10 @@
       forAllSystems = nixpkgs.lib.genAttrs systems;
     in
     {
-      # A package can't register a session bus service or change the session's
-      # environment, and `element` and `menu` need both: NixOS leaves AT-SPI
-      # off under Plasma and sets NO_AT_BRIDGE and GTK_A11Y=none while it is.
+      # NixOS leaves AT-SPI off under Plasma and sets NO_AT_BRIDGE and
+      # GTK_A11Y=none while it is. Without the module, guictl starts the bus
+      # itself when `element` or `launch` needs it, but only apps it launches
+      # lose those two variables; the module turns accessibility on for all.
       nixosModules.default =
         {
           config,
@@ -36,10 +37,35 @@
             '';
           };
 
+          # `guictl setup` turns this popup off in the user's own config, but
+          # on NixOS nothing else needs `setup` (the package ships its own
+          # .desktop file), so it is done here, system-wide, instead. A
+          # setting the user makes in System Settings still wins over it.
+          options.programs.guictl.silenceRemoteControlPopup = lib.mkOption {
+            type = lib.types.bool;
+            default = true;
+            description = ''
+              Switch off Plasma's "Remote Control Started" popup, which the
+              KDE portal shows for every guictl `mouse` or `keyboard`
+              command. This applies to every program that uses the portal,
+              not just guictl. It writes
+              /etc/xdg/xdg-desktop-portal-kde.notifyrc; a choice made in
+              System Settings > Notifications overrides it.
+            '';
+          };
+
           config = {
             environment.systemPackages = [ self.packages.${pkgs.stdenv.hostPlatform.system}.default ];
             services.gnome.at-spi2-core.enable = true;
             users.groups.input.members = config.programs.guictl.inputUsers;
+            environment.etc."xdg/xdg-desktop-portal-kde.notifyrc" =
+              lib.mkIf config.programs.guictl.silenceRemoteControlPopup
+                {
+                  text = ''
+                    [Event/remotedesktopstarted]
+                    Action=
+                  '';
+                };
           };
         };
 
@@ -97,7 +123,11 @@
               X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2
               DESKTOP
 
-              makeWrapper $out/bin/guictl-unwrapped $out/bin/guictl --suffix PATH : ${
+              # guictl starts the accessibility bus itself where the session
+              # can't (NixOS without services.gnome.at-spi2-core).
+              makeWrapper $out/bin/guictl-unwrapped $out/bin/guictl \
+                --set-default GUICTL_AT_SPI_BUS_LAUNCHER ${pkgs.at-spi2-core}/libexec/at-spi-bus-launcher \
+                --suffix PATH : ${
                 pkgs.lib.makeBinPath [
                   (pkgs.tesseract.override { enableLanguages = [ "eng" ]; })
                   pkgs.wl-clipboard
@@ -118,5 +148,11 @@
           default = guictl;
         }
       );
+
+      # GNOME and Plasma in a VM: see nix/gnome-test.nix and nix/plasma-test.nix.
+      checks = forAllSystems (system: {
+        gnome = nixpkgs.legacyPackages.${system}.testers.runNixOSTest (import ./nix/gnome-test.nix { inherit self; });
+        plasma = nixpkgs.legacyPackages.${system}.testers.runNixOSTest (import ./nix/plasma-test.nix { inherit self; });
+      });
     };
 }

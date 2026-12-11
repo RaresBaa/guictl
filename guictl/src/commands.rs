@@ -65,6 +65,10 @@ pub fn dispatch(command: Command) -> CmdResult {
             Ok(serde_json::to_value(created).unwrap())
         }
         Command::Mcp(cmd) => crate::mcp::run(cmd),
+        #[cfg(all(target_os = "linux", not(guictl_stub)))]
+        Command::Sandbox(cmd) => crate::sandbox::run(cmd),
+        #[cfg(not(all(target_os = "linux", not(guictl_stub))))]
+        Command::Sandbox(_) => Err(CmdError::unsupported("the sandbox is only available on Linux with KDE Plasma")),
     }
 }
 
@@ -599,6 +603,13 @@ fn system(cmd: SystemCmd) -> CmdResult {
             }
             Ok(out)
         }
+        #[cfg(all(target_os = "linux", not(guictl_stub)))]
+        SystemCmd::IdleTracker => {
+            os::idle::run()?;
+            Ok(json!({ "ok": true }))
+        }
+        #[cfg(not(all(target_os = "linux", not(guictl_stub))))]
+        SystemCmd::IdleTracker => Err(CmdError::unsupported("the idle tracker is only for Linux")),
         SystemCmd::KeepAwake { state: OnOff::On, duration: Some(duration) } => {
             os::system::keep_awake_for(duration)?;
             Ok(json!({ "ok": true }))
@@ -821,6 +832,10 @@ fn batch(args: BatchArgs) -> CmdResult {
 pub(crate) fn parse_step(argv: &[String]) -> Result<Cli, CmdError> {
     let cli = Cli::try_parse_from(std::iter::once("guictl").chain(argv.iter().map(String::as_str)))
         .map_err(|e| CmdError::invalid_args(e.to_string()))?;
+    // Run here, a step would act on the user's desktop instead.
+    if cli.sandbox {
+        return Err(CmdError::invalid_args("--sandbox goes on the whole batch (`guictl --sandbox batch`, or \"sandbox\": true on the MCP batch tool), not on one of its steps"));
+    }
     #[cfg(all(windows, not(guictl_stub)))]
     if cli.elevate {
         return Err(CmdError::invalid_args("--elevate goes on the whole batch, not on one of its steps"));
@@ -882,7 +897,7 @@ pub(crate) fn run_steps(steps: Vec<Vec<String>>, watch: Option<&os::input::Watch
     out
 }
 
-fn outcome_json(outcome: CmdResult) -> serde_json::Value {
+pub(crate) fn outcome_json(outcome: CmdResult) -> serde_json::Value {
     match outcome {
         Ok(value) => json!({ "ok": true, "result": value }),
         Err(err) => json!({ "ok": false, "error": { "code": err.code, "message": err.message } }),

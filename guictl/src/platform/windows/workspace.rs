@@ -13,7 +13,8 @@ use crate::output::CmdError;
 use core::ffi::c_void;
 use serde::Serialize;
 use windows::core::{interface, IUnknown, Interface, GUID, HRESULT, HSTRING, PCWSTR};
-use windows::Win32::Foundation::{BOOL, E_NOINTERFACE, HWND};
+use windows::Win32::Foundation::{E_NOINTERFACE, HWND};
+use windows::core::BOOL;
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, IServiceProvider, CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED,
 };

@@ -5,8 +5,9 @@ use super::element::automation;
 use crate::cli::MouseButton;
 use crate::output::CmdError;
 use std::time::{Duration, Instant};
-use windows::core::VARIANT;
-use windows::Win32::Foundation::{BOOL, HWND, LPARAM, WPARAM};
+use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::core::BOOL;
 use windows::Win32::UI::Accessibility::{
     IUIAutomation, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
     IUIAutomationInvokePattern, TreeScope_Descendants, UIA_ControlTypePropertyId,
@@ -59,7 +60,7 @@ unsafe fn find_item(
         let mut prefix_match = None;
         for i in 0..items.Length().unwrap_or(0) {
             let Ok(item) = items.GetElement(i) else { continue };
-            let name = normalize(&item.CurrentName().map(|b| b.to_string()).unwrap_or_default());
+            let name = normalize(&item.CurrentName().map(|b| b.display().to_string()).unwrap_or_default());
             if name == wanted {
                 return Some(item);
             }
