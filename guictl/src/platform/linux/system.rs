@@ -4,8 +4,17 @@ use std::process::{Command, Stdio};
 
 /// Starts a program that outlives guictl, without guictl's stdout: a caller
 /// reading that through a pipe would otherwise wait until the program exits.
+///
+/// The accessibility bus is started first, if guictl can, so the program
+/// exposes its elements from the start (GTK looks for the bus only then).
+/// Where the system leaves accessibility off, it also says so to GTK apps in
+/// these two variables, which would keep the program off the bus.
 pub fn spawn(program: &str, args: &[String]) -> Result<u32, CmdError> {
-    Command::new(program)
+    let mut command = Command::new(program);
+    if super::element::ensure_bus().is_ok() {
+        command.env_remove("NO_AT_BRIDGE").env_remove("GTK_A11Y");
+    }
+    command
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -90,11 +99,12 @@ fn is_locked() -> Result<bool, CmdError> {
         .map_err(dbus::err)
 }
 
-/// Whether the screen is locked, and on GNOME for how long nobody has used
-/// the mouse or keyboard. Wayland itself doesn't tell a client that, so on
-/// Plasma the second value is always None.
+/// Whether the screen is locked, and for how long nobody has used the mouse
+/// or keyboard: from Mutter on GNOME, from guictl's own tracker on Plasma
+/// (see `idle`), which knows nothing until the user has touched something
+/// since it started.
 pub fn status() -> Result<(bool, Option<u64>), CmdError> {
-    let idle = if super::gnome::is_gnome() { gnome_idle_ms().ok() } else { None };
+    let idle = if super::gnome::is_gnome() { gnome_idle_ms().ok() } else { super::idle::idle_ms() };
     Ok((is_locked()?, idle))
 }
 

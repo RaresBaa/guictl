@@ -63,7 +63,7 @@ const SERVICE: &str = "org.gnome.Shell";
 const PATH: &str = "/io/github/guictl/Shell";
 const INTERFACE: &str = "io.github.guictl.Shell";
 /// Must match `VERSION` in extension.js.
-const VERSION: u64 = 1;
+const VERSION: u64 = 2;
 
 const EXTENSION_JS: &str = include_str!("gnome-extension/extension.js");
 
@@ -180,7 +180,7 @@ fn shell_version() -> Option<String> {
             &("org.gnome.Shell", "ShellVersion"),
         )
         .ok()?;
-    let value: zbus::zvariant::OwnedValue = reply.body().deserialize().ok()?;
+    let value: zbus::OwnedVariant = reply.body().deserialize().ok()?;
     let version = <&str>::try_from(&*value).ok()?.to_string();
     version.split('.').next().map(str::to_string)
 }

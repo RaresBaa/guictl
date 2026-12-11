@@ -9,7 +9,8 @@ use windows::Win32::Devices::Display::{
     DISPLAYCONFIG_TARGET_DEVICE_NAME, DISPLAYCONFIG_TARGET_PREFERRED_MODE, QDC_ALL_PATHS, QDC_ONLY_ACTIVE_PATHS,
     QUERY_DISPLAY_CONFIG_FLAGS, SDC_ALLOW_CHANGES, SDC_APPLY, SDC_SAVE_TO_DATABASE, SDC_USE_SUPPLIED_DISPLAY_CONFIG,
 };
-use windows::Win32::Foundation::{BOOL, ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, HWND, LPARAM, POINTL, RECT};
+use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, LPARAM, POINTL, RECT};
+use windows::core::BOOL;
 use windows::Win32::Graphics::Gdi::{
     ChangeDisplaySettingsExW, EnumDisplayMonitors, EnumDisplaySettingsW,
     GetMonitorInfoW, CDS_NORESET, CDS_SET_PRIMARY, CDS_TYPE, CDS_UPDATEREGISTRY, DEVMODEW,
@@ -261,7 +262,7 @@ fn list_detached() -> Vec<MonitorInfo> {
 pub fn list() -> Result<Vec<MonitorInfo>, CmdError> {
     let mut monitors: Vec<MonitorInfo> = Vec::new();
     let lparam = LPARAM(&mut monitors as *mut Vec<MonitorInfo> as isize);
-    let ok = unsafe { EnumDisplayMonitors(HDC::default(), None, Some(enum_proc), lparam) };
+    let ok = unsafe { EnumDisplayMonitors(None, None, Some(enum_proc), lparam) };
     if !ok.as_bool() {
         return Err(CmdError::os("EnumDisplayMonitors failed"));
     }
@@ -324,7 +325,7 @@ fn read_devmode(device_name: &[u16]) -> Result<DEVMODEW, CmdError> {
 
 fn apply_devmode(device_name: &[u16], devmode: &DEVMODEW, flags: CDS_TYPE) -> Result<(), CmdError> {
     let result = unsafe {
-        ChangeDisplaySettingsExW(PCWSTR(device_name.as_ptr()), Some(devmode), HWND::default(), flags, None)
+        ChangeDisplaySettingsExW(PCWSTR(device_name.as_ptr()), Some(devmode), None, flags, None)
     };
     if result != DISP_CHANGE_SUCCESSFUL {
         return Err(CmdError::os(format!("ChangeDisplaySettingsExW failed (code {})", result.0)));
@@ -343,7 +344,7 @@ fn apply_devmode(device_name: &[u16], devmode: &DEVMODEW, flags: CDS_TYPE) -> Re
 /// touching more than a single monitor's own resolution/refresh/rotation.
 fn commit_pending() -> Result<(), CmdError> {
     let result = unsafe {
-        ChangeDisplaySettingsExW(PCWSTR(std::ptr::null()), None, HWND::default(), CDS_TYPE(0), None)
+        ChangeDisplaySettingsExW(PCWSTR(std::ptr::null()), None, None, CDS_TYPE(0), None)
     };
     if result != DISP_CHANGE_SUCCESSFUL {
         return Err(CmdError::os(format!("committing the pending display change failed (code {})", result.0)));

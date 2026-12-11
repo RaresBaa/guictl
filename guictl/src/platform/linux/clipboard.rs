@@ -28,6 +28,31 @@ pub fn get_text() -> Result<String, CmdError> {
         .call_method(Some(SERVICE), PATH, Some(INTERFACE), "getClipboardContents", &())
         .and_then(|reply| reply.body().deserialize())
         .map_err(klipper_err)
+        .or_else(|klipper| wl_get_text().ok_or(klipper))
+}
+
+/// Without Klipper (in `guictl sandbox`'s desktop, which runs no Plasma
+/// shell), text goes through wl-clipboard like images do. `None` when
+/// wl-clipboard isn't there either, so Klipper's error is what's reported.
+fn wl_get_text() -> Option<String> {
+    let out = wl_clipboard("wl-paste").arg("--no-newline").output().ok()?;
+    if out.status.success() {
+        return Some(String::from_utf8_lossy(&out.stdout).into_owned());
+    }
+    // An empty clipboard is a failure to wl-paste, but just "" to Klipper.
+    String::from_utf8_lossy(&out.stderr).contains("Nothing is copied").then(String::new)
+}
+
+fn wl_set_text(text: &str) -> Option<()> {
+    let mut child = wl_clipboard("wl-copy")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let written = child.stdin.take().map(|mut stdin| stdin.write_all(text.as_bytes()));
+    let status = child.wait().ok()?;
+    (matches!(written, Some(Ok(()))) && status.success()).then_some(())
 }
 
 pub fn set_text(text: &str) -> Result<(), CmdError> {
@@ -38,6 +63,7 @@ pub fn set_text(text: &str) -> Result<(), CmdError> {
         .call_method(Some(SERVICE), PATH, Some(INTERFACE), "setClipboardContents", &(text,))
         .map(|_| ())
         .map_err(klipper_err)
+        .or_else(|klipper| wl_set_text(text).ok_or(klipper))
 }
 
 /// Runs one of the `wl-clipboard` tools. Klipper's D-Bus interface only

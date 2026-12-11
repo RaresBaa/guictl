@@ -1,7 +1,8 @@
 use crate::cli::WindowState;
 use crate::output::CmdError;
 use serde::Serialize;
-use windows::Win32::Foundation::{BOOL, CloseHandle, HANDLE, HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, RECT, WPARAM};
+use windows::core::BOOL;
 use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::Security::{
     GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenIntegrityLevel,
@@ -224,7 +225,7 @@ pub(crate) fn parse_id(id: &str) -> Result<HWND, CmdError> {
     let raw = usize::from_str_radix(id.trim_start_matches("0x"), 16)
         .map_err(|_| CmdError::invalid_args(format!("invalid window id: {id}")))?;
     let hwnd = HWND(raw as *mut _);
-    if raw == 0 || !unsafe { IsWindow(hwnd) }.as_bool() {
+    if raw == 0 || !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
         return Err(CmdError::not_found(format!("no window {id}; it may have closed, check `window list`")));
     }
     Ok(hwnd)
@@ -320,13 +321,13 @@ pub fn focus(hwnd: HWND) -> Result<(), CmdError> {
 
 pub fn move_window(hwnd: HWND, x: i32, y: i32) -> Result<(), CmdError> {
     check_access(hwnd, "This window")?;
-    unsafe { SetWindowPos(hwnd, HWND::default(), x, y, 0, 0, SWP_NOZORDER | SWP_NOSIZE) }
+    unsafe { SetWindowPos(hwnd, None, x, y, 0, 0, SWP_NOZORDER | SWP_NOSIZE) }
         .map_err(|e| CmdError::os(e.to_string()))
 }
 
 pub fn resize_window(hwnd: HWND, w: i32, h: i32) -> Result<(), CmdError> {
     check_access(hwnd, "This window")?;
-    unsafe { SetWindowPos(hwnd, HWND::default(), 0, 0, w, h, SWP_NOZORDER | SWP_NOMOVE) }
+    unsafe { SetWindowPos(hwnd, None, 0, 0, w, h, SWP_NOZORDER | SWP_NOMOVE) }
         .map_err(|e| CmdError::os(e.to_string()))
 }
 
@@ -345,7 +346,7 @@ pub fn set_state(hwnd: HWND, state: WindowState) -> Result<(), CmdError> {
 
 pub fn close(hwnd: HWND) -> Result<(), CmdError> {
     check_access(hwnd, "This window")?;
-    unsafe { PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0)) }
+    unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) }
         .map_err(|e| CmdError::os(e.to_string()))
 }
 
@@ -370,7 +371,7 @@ pub fn kill(hwnd: HWND) -> Result<u32, CmdError> {
 pub fn pin(hwnd: HWND, on: bool) -> Result<(), CmdError> {
     check_access(hwnd, "This window")?;
     let after = if on { HWND_TOPMOST } else { HWND_NOTOPMOST };
-    unsafe { SetWindowPos(hwnd, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE) }
+    unsafe { SetWindowPos(hwnd, Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE) }
         .map_err(|e| CmdError::os(e.to_string()))
 }
 

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Serialize, Deserialize)]
 pub struct WorkspaceInfo {
     /// KWin's UUID for the virtual desktop; on GNOME, which gives workspaces
-    /// no id, its 1-based position.
+    /// no id, one guictl's extension assigns ("ws3"), kept until logout.
     pub id: String,
     pub name: String,
     /// 1-based position, as shown in the pager.

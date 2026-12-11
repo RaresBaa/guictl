@@ -6,7 +6,7 @@ use windows::Win32::UI::Shell::{
     NIM_SETVERSION, NOTIFYICONDATAW, NOTIFYICONDATAW_0, NOTIFYICON_VERSION_4,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, LoadIconW, RegisterClassW, HICON, HMENU,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, LoadIconW, RegisterClassW, HICON,
     HWND_MESSAGE, IDI_APPLICATION, WNDCLASSW, WS_OVERLAPPED,
 };
 
@@ -45,8 +45,8 @@ pub fn send(title: &str, body: &str) -> Result<(), CmdError> {
             0,
             0,
             0,
-            HWND_MESSAGE,
-            HMENU::default(),
+            Some(HWND_MESSAGE),
+            None,
             None,
             None,
         )

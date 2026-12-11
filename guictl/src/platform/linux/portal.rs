@@ -11,8 +11,9 @@ use std::sync::mpsc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use zbus::blocking::{Connection, MessageIterator};
-use zbus::zvariant::{DynamicType, ObjectPath, OwnedObjectPath, OwnedValue, Value};
+use super::dbus::{Connection, MessageIterator};
+use zbus::{ObjectPath, OwnedObjectPath, OwnedVariant, Variant};
+use zbus::zvariant::DynamicType;
 
 const SERVICE: &str = "org.freedesktop.portal.Desktop";
 const PATH: &str = "/org/freedesktop/portal/desktop";
@@ -26,7 +27,7 @@ const PERSIST_UNTIL_REVOKED: u32 = 2;
 /// How long to wait for the user to answer the consent dialog.
 const CONSENT_TIMEOUT: Duration = Duration::from_secs(120);
 
-type Results = HashMap<String, OwnedValue>;
+type Results = HashMap<String, OwnedVariant>;
 /// A portal request's `Response` signal: the request's path, the response
 /// code and the results.
 type Response = (String, u32, Results);
@@ -87,10 +88,19 @@ fn request<B: serde::Serialize + DynamicType>(
         .call_method(Some(SERVICE), PATH, Some(INTERFACE), method, body)
         .and_then(|reply| reply.body().deserialize())
         .map_err(portal_err)?;
+    // In the sandbox nobody can answer a dialog, so there's no use waiting
+    // long for one; `sandbox create` pre-authorizes it instead.
+    let in_sandbox = std::env::var_os(crate::sandbox::IN_SANDBOX).is_some();
+    let timeout = if in_sandbox { timeout.min(Duration::from_secs(15)) } else { timeout };
     let deadline = std::time::Instant::now() + timeout;
     loop {
         let remaining = deadline.saturating_duration_since(std::time::Instant::now());
         let (path, code, results) = responses.recv_timeout(remaining).map_err(|_| {
+            if in_sandbox {
+                return CmdError::permission_denied(
+                    "the sandbox's remote-control permission is missing, so the desktop asked in a dialog nobody can see; run `sudo guictl sandbox create` again to restore it",
+                );
+            }
             CmdError::permission_denied(
                 "timed out waiting for the remote-control request to be approved; accept the desktop's remote control (\"Remote control\" on Plasma, \"Remote Desktop\" on GNOME) dialog and run the command again",
             )
@@ -113,9 +123,9 @@ fn start() -> Result<Session, CmdError> {
     let rule = zbus::MatchRule::builder()
         .msg_type(zbus::message::Type::Signal)
         .interface("org.freedesktop.portal.Request")
-        .and_then(|b| b.member("Response"))
-        .map_err(dbus::err)?
-        .build();
+        .member("Response")
+        .build()
+        .map_err(dbus::err)?;
     let signals = MessageIterator::for_match_rule(rule, &conn, Some(16)).map_err(dbus::err)?;
     let (tx, responses) = mpsc::channel::<Response>();
     std::thread::spawn(move || {
@@ -129,10 +139,10 @@ fn start() -> Result<Session, CmdError> {
         }
     });
 
-    let token = |name: &str| Value::from(format!("guictl_{}_{name}", std::process::id()));
+    let token = |name: &str| Variant::from(format!("guictl_{}_{name}", std::process::id()));
     let quick = Duration::from_secs(10);
 
-    let mut options: HashMap<&str, Value> = HashMap::new();
+    let mut options: HashMap<&str, Variant> = HashMap::new();
     options.insert("handle_token", token("create"));
     options.insert("session_handle_token", token("session"));
     let results = request(&conn, &responses, "CreateSession", &(options,), quick)?;
@@ -144,16 +154,16 @@ fn start() -> Result<Session, CmdError> {
         .ok_or_else(|| CmdError::os("the RemoteDesktop portal returned no session handle"))?;
 
     let saved_token = std::fs::read_to_string(token_path()).ok();
-    let mut options: HashMap<&str, Value> = HashMap::new();
+    let mut options: HashMap<&str, Variant> = HashMap::new();
     options.insert("handle_token", token("devices"));
-    options.insert("types", Value::from(DEVICE_KEYBOARD | DEVICE_POINTER));
-    options.insert("persist_mode", Value::from(PERSIST_UNTIL_REVOKED));
+    options.insert("types", Variant::from(DEVICE_KEYBOARD | DEVICE_POINTER));
+    options.insert("persist_mode", Variant::from(PERSIST_UNTIL_REVOKED));
     if let Some(saved) = saved_token.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
-        options.insert("restore_token", Value::from(saved));
+        options.insert("restore_token", Variant::from(saved));
     }
     request(&conn, &responses, "SelectDevices", &(&handle, options), quick)?;
 
-    let mut options: HashMap<&str, Value> = HashMap::new();
+    let mut options: HashMap<&str, Variant> = HashMap::new();
     options.insert("handle_token", token("start"));
     let results = request(&conn, &responses, "Start", &(&handle, "", options), CONSENT_TIMEOUT)?;
 
@@ -194,7 +204,7 @@ impl Session {
             })
     }
 
-    fn no_options() -> HashMap<&'static str, Value<'static>> {
+    fn no_options() -> HashMap<&'static str, Variant<'static>> {
         HashMap::new()
     }
 

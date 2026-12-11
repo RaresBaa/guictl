@@ -23,6 +23,14 @@ one-off that prints one JSON object and exits.
    may need to run `guictl setup` once; tell them. On GNOME, a command that
    fails saying guictl's GNOME Shell extension is not running needs the
    same `guictl setup`, and then the user has to log out and back in once.
+4. On Linux with KDE Plasma, run `guictl sandbox status`. If it shows
+   `"running": true`, the user has set up a sandbox: a separate, invisible desktop
+   for agents. Putting `--sandbox` on a command, or on a whole `batch`, runs
+   it there, away from the user's screen, mouse, keyboard and clipboard.
+   `guictl sandbox push <file>` copies a file in and prints its path there;
+   `guictl sandbox pull <path> <file>` copies one out. The guide has the
+   details. Creating or deleting the sandbox needs root, so that is for the
+   user to do (`sudo guictl sandbox create`), not you.
 
 ## The rules that matter most
 
@@ -31,6 +39,8 @@ one-off that prints one JSON object and exits.
 - Prefer `element find` / `element invoke` over clicking coordinates read
   off a screenshot.
 - Use `wait ...` commands, not sleeps.
+- If the sandbox is running, do work that needs none of the user's own
+  windows there, so you don't take their mouse and focus.
 - Never discard someone's work, close windows you didn't open, or kill a
   process without being asked. A person may be using this computer.
 - Close the windows and dialogs you opened when you are done, unless the

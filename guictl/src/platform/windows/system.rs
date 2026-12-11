@@ -63,8 +63,8 @@ pub fn lock() -> Result<(), CmdError> {
 }
 
 pub fn sleep() -> Result<(), CmdError> {
-    let ok = unsafe { SetSuspendState(false, false, false) };
-    if !ok.as_bool() {
+    let ok = unsafe { SetSuspendState(0, 0, 0) };
+    if ok == 0 {
         return Err(CmdError::os("SetSuspendState failed"));
     }
     Ok(())
@@ -87,7 +87,7 @@ fn is_locked() -> Result<bool, CmdError> {
         let mut buffer = PWSTR::null();
         let mut len = 0u32;
         WTSQuerySessionInformationW(
-            WTS_CURRENT_SERVER_HANDLE,
+            Some(WTS_CURRENT_SERVER_HANDLE),
             WTS_CURRENT_SESSION,
             WTSSessionInfoEx,
             &mut buffer,

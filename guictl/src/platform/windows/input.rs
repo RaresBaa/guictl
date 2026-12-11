@@ -5,7 +5,7 @@
 
 use crate::output::CmdError;
 use std::sync::atomic::{AtomicBool, Ordering};
-use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetMessageW, SetWindowsHookExW, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLMHF_INJECTED,
     MSG, MSLLHOOKSTRUCT, WH_KEYBOARD_LL, WH_MOUSE_LL,
@@ -45,8 +45,8 @@ unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARA
 pub fn watch() -> Result<Watch, CmdError> {
     let (ready, started) = std::sync::mpsc::channel();
     std::thread::spawn(move || unsafe {
-        let hooks = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), HINSTANCE::default(), 0)
-            .and_then(|_| SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), HINSTANCE::default(), 0));
+        let hooks = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), None, 0)
+            .and_then(|_| SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), None, 0));
         let failed = hooks.is_err();
         let _ = ready.send(hooks.map(|_| ()).map_err(|e| e.to_string()));
         if failed {

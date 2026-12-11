@@ -21,7 +21,7 @@ fn desktop_file_path() -> PathBuf {
     data.join("applications").join("guictl.desktop")
 }
 
-fn authorize_screenshots() -> Result<PathBuf, CmdError> {
+pub fn authorize_screenshots() -> Result<PathBuf, CmdError> {
     // KWin compares against the resolved path of the running binary.
     let exe = std::env::current_exe()
         .and_then(|p| p.canonicalize())

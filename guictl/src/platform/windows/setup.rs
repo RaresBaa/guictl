@@ -79,7 +79,7 @@ fn open_environment() -> Result<Key, CmdError> {
         RegOpenKeyExW(
             HKEY_CURRENT_USER,
             w!("Environment"),
-            0,
+            None,
             KEY_QUERY_VALUE | KEY_SET_VALUE,
             &mut key,
         )
@@ -138,7 +138,7 @@ fn write_user_path(value: &OsString, kind: REG_VALUE_TYPE) -> Result<(), CmdErro
     let key = open_environment()?;
     let wide: Vec<u16> = value.encode_wide().chain(std::iter::once(0)).collect();
     let bytes: Vec<u8> = wide.iter().flat_map(|u| u.to_le_bytes()).collect();
-    let status = unsafe { RegSetValueExW(key.0, w!("Path"), 0, kind, Some(&bytes)) };
+    let status = unsafe { RegSetValueExW(key.0, w!("Path"), None, kind, Some(&bytes)) };
     if status != ERROR_SUCCESS {
         return Err(CmdError::os(format!("could not write the user PATH: error {}", status.0)));
     }

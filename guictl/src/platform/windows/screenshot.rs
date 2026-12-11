@@ -1,7 +1,7 @@
 use crate::output::CmdError;
 use crate::platform::Screenshot;
 use image::RgbaImage;
-use windows::Win32::Foundation::{COLORREF, HWND};
+use windows::Win32::Foundation::COLORREF;
 use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreatePen, DeleteDC, DeleteObject,
     GetDC, GetDIBits, LineTo, MoveToEx, ReleaseDC, SelectObject, SetBkMode, SetTextColor,
@@ -61,17 +61,17 @@ unsafe fn draw_cursor(hdc: windows::Win32::Graphics::Gdi::HDC, origin_x: i32, or
             return;
         }
         let mut icon_info = ICONINFO::default();
-        if GetIconInfo(info.hCursor, &mut icon_info).is_err() {
+        if GetIconInfo(info.hCursor.into(), &mut icon_info).is_err() {
             return;
         }
         let x = info.ptScreenPos.x - origin_x - icon_info.xHotspot as i32;
         let y = info.ptScreenPos.y - origin_y - icon_info.yHotspot as i32;
-        let _ = DrawIconEx(hdc, x, y, info.hCursor, 0, 0, 0, None, DI_NORMAL);
+        let _ = DrawIconEx(hdc, x, y, info.hCursor.into(), 0, 0, 0, None, DI_NORMAL);
         if !icon_info.hbmColor.is_invalid() {
-            let _ = DeleteObject(icon_info.hbmColor);
+            let _ = DeleteObject(icon_info.hbmColor.into());
         }
         if !icon_info.hbmMask.is_invalid() {
-            let _ = DeleteObject(icon_info.hbmMask);
+            let _ = DeleteObject(icon_info.hbmMask.into());
         }
     }
 }
@@ -84,7 +84,7 @@ unsafe fn draw_grid(hdc: windows::Win32::Graphics::Gdi::HDC, origin_x: i32, orig
         const STEP: i32 = 100;
         let color = COLORREF(0x0000FF00); // 0x00BBGGRR -> opaque green
         let pen = CreatePen(PS_SOLID, 1, color);
-        let old_pen = SelectObject(hdc, pen);
+        let old_pen = SelectObject(hdc, pen.into());
         let _ = SetBkMode(hdc, TRANSPARENT);
         let _ = SetTextColor(hdc, color);
 
@@ -114,7 +114,7 @@ unsafe fn draw_grid(hdc: windows::Win32::Graphics::Gdi::HDC, origin_x: i32, orig
         }
 
         SelectObject(hdc, old_pen);
-        let _ = DeleteObject(pen);
+        let _ = DeleteObject(pen.into());
     }
 }
 
@@ -159,15 +159,15 @@ unsafe fn dib_to_image(
 
 unsafe fn capture(rect: &CaptureRect, cursor: bool, grid: bool) -> Result<RgbaImage, CmdError> {
     unsafe {
-        let screen_dc = GetDC(HWND::default());
+        let screen_dc = GetDC(None);
         if screen_dc.is_invalid() {
             return Err(CmdError::os("could not get screen device context"));
         }
-        let mem_dc = CreateCompatibleDC(screen_dc);
+        let mem_dc = CreateCompatibleDC(Some(screen_dc));
         let bitmap = CreateCompatibleBitmap(screen_dc, rect.w, rect.h);
-        let old_bitmap = SelectObject(mem_dc, bitmap);
+        let old_bitmap = SelectObject(mem_dc, bitmap.into());
 
-        let blt_ok = BitBlt(mem_dc, 0, 0, rect.w, rect.h, screen_dc, rect.x, rect.y, SRCCOPY);
+        let blt_ok = BitBlt(mem_dc, 0, 0, rect.w, rect.h, Some(screen_dc), rect.x, rect.y, SRCCOPY);
 
         let result = (|| -> Result<RgbaImage, CmdError> {
             blt_ok.map_err(|e| CmdError::os(e.to_string()))?;
@@ -181,9 +181,9 @@ unsafe fn capture(rect: &CaptureRect, cursor: bool, grid: bool) -> Result<RgbaIm
         })();
 
         SelectObject(mem_dc, old_bitmap);
-        let _ = DeleteObject(bitmap);
+        let _ = DeleteObject(bitmap.into());
         let _ = DeleteDC(mem_dc);
-        ReleaseDC(HWND::default(), screen_dc);
+        ReleaseDC(None, screen_dc);
 
         result
     }

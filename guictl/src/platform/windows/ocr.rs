@@ -68,13 +68,13 @@ pub fn read(monitor: Option<&str>, window: Option<&str>, region: Option<&str>) -
     let result = engine
         .RecognizeAsync(&bitmap)
         .map_err(|e| CmdError::os(format!("OCR recognition failed: {e}")))?
-        .get()
+        .join()
         .map_err(|e| CmdError::os(format!("OCR recognition failed: {e}")))?;
 
     let mut out = Vec::new();
     let lines = result.Lines().map_err(|e| CmdError::os(e.to_string()))?;
     for line in &lines {
-        let line_text = line.Text().map_err(|e| CmdError::os(e.to_string()))?.to_string();
+        let line_text = line.Text().map_err(|e| CmdError::os(e.to_string()))?.to_string_lossy();
 
         let words = line.Words().map_err(|e| CmdError::os(e.to_string()))?;
         let mut min_x = f32::MAX;

@@ -10,7 +10,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 
 fn current_session() -> Option<windows::Media::Control::GlobalSystemMediaTransportControlsSession> {
-    SessionManager::RequestAsync().ok()?.get().ok()?.GetCurrentSession().ok()
+    SessionManager::RequestAsync().ok()?.join().ok()?.GetCurrentSession().ok()
 }
 
 /// Asks the current media session to play, so that `play` on something
@@ -20,7 +20,7 @@ pub fn play() -> Result<(), CmdError> {
     match current_session() {
         Some(session) => session
             .TryPlayAsync()
-            .and_then(|op| op.get())
+            .and_then(|op| op.join())
             .map(|_| ())
             .map_err(|e| CmdError::os(format!("could not start playback: {e}"))),
         None => tap(VK_MEDIA_PLAY_PAUSE),
@@ -31,7 +31,7 @@ pub fn pause() -> Result<(), CmdError> {
     match current_session() {
         Some(session) => session
             .TryPauseAsync()
-            .and_then(|op| op.get())
+            .and_then(|op| op.join())
             .map(|_| ())
             .map_err(|e| CmdError::os(format!("could not pause playback: {e}"))),
         None => tap(VK_MEDIA_PLAY_PAUSE),
@@ -63,7 +63,7 @@ pub struct NowPlaying {
 pub fn now_playing() -> Result<NowPlaying, CmdError> {
     let manager = SessionManager::RequestAsync()
         .map_err(|e| CmdError::os(format!("could not request the media session manager: {e}")))?
-        .get()
+        .join()
         .map_err(|e| CmdError::os(format!("could not request the media session manager: {e}")))?;
 
     let session = manager
@@ -73,12 +73,12 @@ pub fn now_playing() -> Result<NowPlaying, CmdError> {
     let props = session
         .TryGetMediaPropertiesAsync()
         .map_err(|e| CmdError::os(format!("could not read media properties: {e}")))?
-        .get()
+        .join()
         .map_err(|e| CmdError::os(format!("could not read media properties: {e}")))?;
 
-    let title = props.Title().map(|s| s.to_string()).unwrap_or_default();
-    let artist = props.Artist().map(|s| s.to_string()).unwrap_or_default();
-    let album = props.AlbumTitle().ok().map(|s| s.to_string()).filter(|s| !s.is_empty());
+    let title = props.Title().map(|s| s.to_string_lossy()).unwrap_or_default();
+    let artist = props.Artist().map(|s| s.to_string_lossy()).unwrap_or_default();
+    let album = props.AlbumTitle().ok().map(|s| s.to_string_lossy()).filter(|s| !s.is_empty());
 
     let status = session
         .GetPlaybackInfo()
@@ -87,7 +87,7 @@ pub fn now_playing() -> Result<NowPlaying, CmdError> {
         .map(playback_status_str)
         .unwrap_or("unknown");
 
-    let app = session.SourceAppUserModelId().map(|s| s.to_string()).unwrap_or_default();
+    let app = session.SourceAppUserModelId().map(|s| s.to_string_lossy()).unwrap_or_default();
 
     Ok(NowPlaying { app, title, artist, album, status })
 }

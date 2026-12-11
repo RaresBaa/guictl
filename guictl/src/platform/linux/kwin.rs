@@ -48,8 +48,7 @@ pub fn js_str(s: &str) -> String {
 pub fn run(body: &str) -> Result<serde_json::Value, CmdError> {
     let conn = dbus::session()?;
     let (tx, rx) = mpsc::channel();
-    conn.object_server()
-        .at(REPLY_PATH, Reply { tx: Mutex::new(tx) })
+    conn.serve_at(REPLY_PATH, Reply { tx: Mutex::new(tx) })
         .map_err(dbus::err)?;
     let dest = conn
         .unique_name()
@@ -88,7 +87,7 @@ pub fn run(body: &str) -> Result<serde_json::Value, CmdError> {
 }
 
 fn run_file(
-    conn: &zbus::blocking::Connection,
+    conn: &dbus::Connection,
     path: &str,
     name: &str,
     rx: &mpsc::Receiver<String>,

@@ -13,7 +13,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 // Bumped whenever the methods change, so guictl can tell an old copy apart.
-const VERSION = 1;
+const VERSION = 2;
 const OBJECT_PATH = '/io/github/guictl/Shell';
 const INTERFACE = `<node>
   <interface name="io.github.guictl.Shell">
@@ -106,8 +106,11 @@ function describe(w, z) {
         active: w === global.display.focus_window,
         owner: parent ? windowId(parent) : '',
         modal: type === Meta.WindowType.MODAL_DIALOG,
+        // Mutter pings a window when it needs an answer from it (on focus or
+        // close, say) and clears this when none comes in time.
+        unresponsive: w.is_alive === false,
         popup: isPopup(w),
-        workspace: workspace && !w.is_on_all_workspaces() ? workspace.index() + 1 : 0,
+        workspace: workspace && !w.is_on_all_workspaces() ? workspaceId(workspace) : '',
     };
 }
 
@@ -196,17 +199,46 @@ function workspaceNames() {
     return new Gio.Settings({schema_id: 'org.gnome.desktop.wm.preferences'});
 }
 
+// GNOME gives workspaces no ids, and their positions shift when one before
+// them goes away, which GNOME does by itself with dynamic workspaces. So the
+// extension numbers them, in the order it first sees them, and keeps the
+// number on the workspace's own object for as long as that exists. The "ws"
+// keeps an id apart from a position, which commands also take. Numbering
+// starts again only with GNOME Shell, so at each login.
+let lastWorkspaceNumber = 0;
+
+function workspaceId(ws) {
+    if (ws._guictlNumber === undefined) {
+        const manager = global.workspace_manager;
+        for (let i = 0; i < manager.n_workspaces; i++) {
+            const other = manager.get_workspace_by_index(i);
+            if (other._guictlNumber === undefined)
+                other._guictlNumber = ++lastWorkspaceNumber;
+        }
+        // One already on its way out isn't in the list any more.
+        if (ws._guictlNumber === undefined)
+            ws._guictlNumber = ++lastWorkspaceNumber;
+    }
+    return `ws${ws._guictlNumber}`;
+}
+
 function describeWorkspace(ws, i = ws.index()) {
     return {
-        id: String(i + 1),
+        id: workspaceId(ws),
         name: Meta.prefs_get_workspace_name(i),
         index: i + 1,
         current: ws === global.workspace_manager.get_active_workspace(),
     };
 }
 
+/// Takes an id from `workspaces`, or a position counting from 1.
 function findWorkspace(id) {
     const manager = global.workspace_manager;
+    for (let i = 0; i < manager.n_workspaces; i++) {
+        const ws = manager.get_workspace_by_index(i);
+        if (workspaceId(ws) === String(id))
+            return ws;
+    }
     const n = Number(id);
     if (!Number.isInteger(n) || n < 1 || n > manager.n_workspaces)
         throw new NotFound(`no workspace with id ${id}`);

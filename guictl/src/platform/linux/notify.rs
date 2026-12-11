@@ -1,11 +1,11 @@
 use super::dbus;
 use crate::output::CmdError;
 use std::collections::HashMap;
-use zbus::zvariant::Value;
+use zbus::Variant;
 
 pub fn send(title: &str, body: &str) -> Result<(), CmdError> {
     let actions: Vec<&str> = Vec::new();
-    let hints: HashMap<&str, Value> = HashMap::new();
+    let hints: HashMap<&str, Variant> = HashMap::new();
     // app name, replaces id, icon, summary, body, actions, hints, timeout (-1 = server default)
     dbus::session()?
         .call_method(

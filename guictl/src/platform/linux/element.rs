@@ -4,8 +4,9 @@ use crate::cli::MouseButton;
 use crate::output::CmdError;
 use serde::Serialize;
 use std::time::{Duration, Instant};
-use zbus::blocking::Connection;
-use zbus::zvariant::{DynamicType, OwnedObjectPath, OwnedValue, Type};
+use super::dbus::Connection;
+use zbus::{OwnedObjectPath, OwnedVariant};
+use zbus::zvariant::{DynamicType, Type};
 
 /// Depth/count caps keep `list`/`find` bounded on apps with huge UI trees,
 /// as on Windows. The result cap is higher here because Qt lists every item
@@ -22,7 +23,7 @@ const COMPONENT: &str = "org.a11y.atspi.Component";
 const ACTION: &str = "org.a11y.atspi.Action";
 const TEXT: &str = "org.a11y.atspi.Text";
 const EDITABLE_TEXT: &str = "org.a11y.atspi.EditableText";
-const VALUE: &str = "org.a11y.atspi.Value";
+const VALUE: &str = "org.a11y.atspi.Variant";
 const SELECTION: &str = "org.a11y.atspi.Selection";
 
 /// What AT-SPI hands back in place of "no such object".
@@ -122,10 +123,10 @@ impl Bus {
 
     fn property<R>(&self, node: &Node, interface: &str, name: &str) -> zbus::Result<R>
     where
-        R: TryFrom<OwnedValue>,
+        R: TryFrom<OwnedVariant>,
         R::Error: Into<zbus::Error>,
     {
-        let value: OwnedValue =
+        let value: OwnedVariant =
             self.call(node, "org.freedesktop.DBus.Properties", "Get", &(interface, name))?;
         R::try_from(value).map_err(Into::into)
     }
@@ -245,7 +246,7 @@ impl Bus {
     }
 
     /// The start of a field's text, or a slider's number; None for elements
-    /// without a Text or Value interface.
+    /// without a Text or Variant interface.
     fn value(&self, node: &Node) -> Option<String> {
         if self.implements(node, TEXT) {
             // Firefox answers with nothing when asked for more than there is.
@@ -315,7 +316,7 @@ fn no_bus(e: impl std::fmt::Display) -> CmdError {
 }
 
 /// Whether anything provides the accessibility bus, asked without starting it.
-pub(super) fn bus_exists() -> bool {
+pub fn bus_exists() -> bool {
     let Ok(session) = dbus::session() else {
         return false;
     };
@@ -333,6 +334,73 @@ pub(super) fn bus_exists() -> bool {
     })
 }
 
+/// Where at-spi-bus-launcher may be, for when the session bus can't start
+/// it. The Nix package names its own copy in GUICTL_AT_SPI_BUS_LAUNCHER.
+const LAUNCHERS: &[&str] = &[
+    "/usr/libexec/at-spi-bus-launcher",
+    "/usr/lib/at-spi-bus-launcher",
+    "/usr/lib/at-spi2-core/at-spi-bus-launcher",
+    "/usr/lib/x86_64-linux-gnu/at-spi-bus-launcher",
+    "/usr/lib/aarch64-linux-gnu/at-spi-bus-launcher",
+    "/usr/lib64/at-spi-bus-launcher",
+];
+
+/// The user service guictl runs the accessibility bus as, when it starts it.
+const BUS_UNIT: &str = "guictl-at-spi-bus.service";
+
+fn launcher() -> Option<std::path::PathBuf> {
+    let from_env = std::env::var_os("GUICTL_AT_SPI_BUS_LAUNCHER").map(std::path::PathBuf::from);
+    from_env.into_iter().chain(LAUNCHERS.iter().map(std::path::PathBuf::from)).find(|p| p.is_file())
+}
+
+/// Whether the accessibility bus is there, or guictl can start it.
+pub fn bus_available() -> bool {
+    bus_exists() || launcher().is_some()
+}
+
+/// Starts the accessibility bus where nothing else provides it (NixOS
+/// leaves it out unless its AT-SPI service is on). It runs as a user
+/// service, so it outlives this command and the program that ran guictl
+/// (an editor's terminal), until the session ends. Qt apps already running
+/// notice it appear; GTK ones only see it if started after it.
+pub fn ensure_bus() -> Result<(), CmdError> {
+    use std::process::{Command, Stdio};
+    if bus_exists() {
+        return Ok(());
+    }
+    let launcher = launcher().ok_or_else(|| no_bus("nothing provides it, and at-spi-bus-launcher wasn't found"))?;
+    let as_service = Command::new("systemd-run")
+        .args(["--user", "--quiet", "--collect", "--unit", BUS_UNIT])
+        .arg("--description=Accessibility bus, started by guictl")
+        .arg(&launcher)
+        .arg("--launch-immediately")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if !as_service {
+        // No user systemd: a process of its own, so it outlives guictl.
+        use std::os::unix::process::CommandExt;
+        Command::new(&launcher)
+            .arg("--launch-immediately")
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| no_bus(format!("could not start {}: {e}", launcher.display())))?;
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !bus_exists() {
+        if Instant::now() >= deadline {
+            return Err(no_bus(format!("started {}, but it didn't come up", launcher.display())));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Ok(())
+}
+
 /// Connects to the accessibility bus, which is separate from the session
 /// bus. Toolkits only build their trees while the session's accessibility
 /// flag is on, so this turns it on; the returned bool says whether it had to,
@@ -344,10 +412,11 @@ fn connect() -> Result<(Bus, bool), CmdError> {
     const STATUS: &str = "org.a11y.Status";
     const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 
+    ensure_bus()?;
     let session = dbus::session()?;
     let enabled = session
         .call_method(Some(SERVICE), PATH, Some(PROPERTIES), "Get", &(STATUS, "IsEnabled"))
-        .and_then(|reply| reply.body().deserialize::<OwnedValue>())
+        .and_then(|reply| reply.body().deserialize::<OwnedVariant>())
         .map_err(no_bus)?;
     let was_enabled = bool::try_from(enabled).unwrap_or(false);
     if !was_enabled {
@@ -357,7 +426,7 @@ fn connect() -> Result<(Bus, bool), CmdError> {
                 PATH,
                 Some(PROPERTIES),
                 "Set",
-                &(STATUS, "IsEnabled", zbus::zvariant::Value::from(true)),
+                &(STATUS, "IsEnabled", zbus::Variant::from(true)),
             )
             .map_err(no_bus)?;
     }
@@ -365,9 +434,7 @@ fn connect() -> Result<(Bus, bool), CmdError> {
         .call_method(Some(SERVICE), PATH, Some(SERVICE), "GetAddress", &())
         .and_then(|reply| reply.body().deserialize())
         .map_err(no_bus)?;
-    let conn = zbus::blocking::connection::Builder::address(address.as_str())
-        .and_then(|builder| builder.build())
-        .map_err(no_bus)?;
+    let conn = Connection::build(zbus::connection::Builder::address(address.as_str())).map_err(no_bus)?;
     Ok((Bus(conn), !was_enabled))
 }
 
@@ -1322,7 +1389,7 @@ pub fn set_value(id: &str, value: f64) -> Result<f64, CmdError> {
             el.node.path.as_str(),
             Some("org.freedesktop.DBus.Properties"),
             "Set",
-            &(VALUE, "CurrentValue", zbus::zvariant::Value::from(value)),
+            &(VALUE, "CurrentValue", zbus::Variant::from(value)),
         )
         .map_err(dbus::err)?;
     settle(|| bound("CurrentValue").is_ok_and(|now| now == value));
@@ -1353,7 +1420,7 @@ pub fn text_get(id: &str) -> Result<String, CmdError> {
             .map_err(dbus::err);
     }
     Err(CmdError::unsupported(
-        "element does not support reading text (no Text or Value interface)",
+        "element does not support reading text (no Text or Variant interface)",
     ))
 }
 
