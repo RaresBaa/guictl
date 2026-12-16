@@ -14,13 +14,23 @@ use std::sync::OnceLock;
 pub enum Desktop {
     Kde,
     Gnome,
+    /// Any X11 session, whatever the desktop: all of them follow the same
+    /// conventions.
+    X11,
 }
 
-/// The desktop this session runs. Anything that isn't GNOME is taken for
-/// Plasma, whose errors then say what's missing.
+/// The desktop this session runs. Any Wayland session that isn't GNOME is
+/// taken for Plasma, whose errors then say what's missing.
 pub fn desktop() -> Desktop {
     static DESKTOP: OnceLock<Desktop> = OnceLock::new();
     *DESKTOP.get_or_init(|| {
+        if is_x11_session(
+            std::env::var("XDG_SESSION_TYPE").ok().as_deref(),
+            std::env::var_os("WAYLAND_DISPLAY").is_some(),
+            std::env::var_os("DISPLAY").is_some(),
+        ) {
+            return Desktop::X11;
+        }
         if let Some(desktop) = std::env::var("XDG_CURRENT_DESKTOP").ok().as_deref().and_then(from_current_desktop) {
             return desktop;
         }
@@ -31,6 +41,20 @@ pub fn desktop() -> Desktop {
 
 pub fn is_gnome() -> bool {
     desktop() == Desktop::Gnome
+}
+
+pub fn is_x11() -> bool {
+    desktop() == Desktop::X11
+}
+
+/// A Wayland session also sets DISPLAY, for Xwayland, so DISPLAY alone
+/// means X11 only when nothing says Wayland.
+fn is_x11_session(session_type: Option<&str>, wayland: bool, display: bool) -> bool {
+    match session_type {
+        Some("x11") => true,
+        Some("wayland") => false,
+        _ => !wayland && display,
+    }
 }
 
 /// `XDG_CURRENT_DESKTOP` is a colon-separated list, e.g. `ubuntu:GNOME`.
@@ -321,6 +345,17 @@ mod tests {
         assert_eq!(from_current_desktop("KDE"), Some(Desktop::Kde));
         assert_eq!(from_current_desktop("XFCE"), None);
         assert_eq!(from_current_desktop(""), None);
+    }
+
+    #[test]
+    fn tells_x11_sessions_apart() {
+        assert!(is_x11_session(Some("x11"), false, true));
+        assert!(!is_x11_session(Some("wayland"), true, true));
+        assert!(!is_x11_session(Some("wayland"), false, true));
+        // Started without the session's environment, as from ssh.
+        assert!(is_x11_session(None, false, true));
+        assert!(!is_x11_session(None, true, true));
+        assert!(!is_x11_session(Some("tty"), false, false));
     }
 
     #[test]

@@ -13,9 +13,9 @@ pub struct Cli {
     /// Indent JSON output instead of printing it compact on one line
     #[arg(long, global = true)]
     pub pretty: bool,
-    /// Run this command in the sandbox desktop (`guictl sandbox create`) instead of on the user's screen
-    #[arg(long, global = true)]
-    pub sandbox: bool,
+    /// Run this command in a sandbox desktop (`guictl sandbox create`) instead of on the user's screen: `--sandbox=NAME`, or a bare `--sandbox` for the one named by GUICTL_SANDBOX, else the only one there is
+    #[arg(long, global = true, value_name = "NAME", num_args = 0..=1, require_equals = true)]
+    pub sandbox: Option<Option<String>>,
     /// Run this command as administrator; shows a prompt the person has to answer, on every run
     #[cfg(all(windows, not(guictl_stub)))]
     #[arg(long, global = true)]
@@ -762,17 +762,32 @@ pub struct McpServeArgs {
 
 #[derive(Subcommand)]
 pub enum SandboxCmd {
-    /// Set up the sandbox: its user, its headless desktop and the server that runs commands there. Needs sudo; run again to repair or resize it
+    /// Set up a sandbox: its user (guictl-NAME), its headless desktop and the server that runs commands there. Needs sudo; run again to repair or resize it
     Create {
+        /// Its name: lowercase letters, digits and dashes, starting with a letter
+        #[arg(default_value = "default")]
+        name: String,
         /// The sandbox desktop's size in pixels
         #[arg(long, value_name = "WxH", default_value = "1920x1080")]
         size: String,
     },
-    /// Remove the sandbox: stop everything it runs and delete its user and files. Needs sudo
-    Delete,
-    /// Tell whether the sandbox exists and is running
-    Status,
-    /// Copy a file into the sandbox; prints where it landed there
+    /// Remove a sandbox: stop everything it runs and delete its user and files. Needs sudo
+    Delete {
+        /// The sandbox to remove
+        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        name: Option<String>,
+        /// Remove every sandbox
+        #[arg(long)]
+        all: bool,
+    },
+    /// List the sandboxes on this computer, and whether each is running
+    List,
+    /// Tell whether a sandbox exists and is running
+    Status {
+        /// The sandbox [default: as for --sandbox]
+        name: Option<String>,
+    },
+    /// Copy a file into a sandbox (chosen with --sandbox=NAME, as for any command); prints where it landed there
     Push {
         /// The file to copy
         file: String,
@@ -780,7 +795,7 @@ pub enum SandboxCmd {
         #[arg(long, value_name = "NAME")]
         name: Option<String>,
     },
-    /// Copy a file out of the sandbox
+    /// Copy a file out of a sandbox (chosen with --sandbox=NAME, as for any command)
     Pull {
         /// The file's path in the sandbox, as `push` or a command printed it
         path: String,
@@ -790,6 +805,9 @@ pub enum SandboxCmd {
     /// Run the sandbox's server; started by the sandbox user's systemd, not by hand
     #[command(hide = true)]
     Serve {
+        /// The sandbox this server belongs to
+        #[arg(long)]
+        name: String,
         /// Set on the copy that KWin starts inside the sandbox desktop
         #[arg(long)]
         inner: bool,

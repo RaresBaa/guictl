@@ -1,6 +1,6 @@
 [package]
 name = "guictl"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 description = "Control a desktop GUI from the command line, for AI agents."
@@ -19,6 +19,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 zbus = "6"
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+x11rb = { version = "0.14", features = ["randr", "xtest", "screensaver", "xfixes", "dpms"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-core = "0.101"

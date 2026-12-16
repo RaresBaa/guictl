@@ -98,7 +98,7 @@ fn request<B: serde::Serialize + DynamicType>(
         let (path, code, results) = responses.recv_timeout(remaining).map_err(|_| {
             if in_sandbox {
                 return CmdError::permission_denied(
-                    "the sandbox's remote-control permission is missing, so the desktop asked in a dialog nobody can see; run `sudo guictl sandbox create` again to restore it",
+                    "the sandbox's remote-control permission is missing, so the desktop asked in a dialog nobody can see; run `sudo guictl sandbox create NAME` for this sandbox again to restore it",
                 );
             }
             CmdError::permission_denied(

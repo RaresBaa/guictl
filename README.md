@@ -10,7 +10,8 @@ you want one: `guictl mcp start` serves the same commands over
 [MCP](#as-an-mcp-server).
 
 Supported platforms: Windows 10 1809+ / Windows 11, and Linux with KDE Plasma 6
-or GNOME 45+ (Wayland sessions only). macOS is not supported. Run
+or GNOME 45+ on Wayland, or an X11 session (tested on XFCE). macOS is not
+supported. Run
 `guictl --help` for the commands.
 
 ## A quick look
@@ -105,21 +106,21 @@ Screenshots and OCR are still there for apps that expose nothing.
 
 ### By platform
 
-| Area | Windows | KDE Plasma | GNOME |
-|---|---|---|---|
-| Screenshots, OCR | ✓ | ✓ | ✓ |
-| Mouse and keyboard | ✓ | ✓ | ✓ |
-| Windows | ✓ | ✓ | ✓ |
-| UI elements, menus | ✓ | ✓ | ✓ |
-| Clipboard | ✓ | ✓ | ✓ |
-| Launch, open | ✓ | ✓ | ✓ |
-| Monitors | ✓; power and brightness need DDC/CI | ✓; power only with one monitor | Changes aren't saved; power only with one monitor |
-| Sound and media | ✓ | ✓ | ✓ |
-| Virtual desktops | Windows 10 only | ✓ | ✓ |
-| System | ✓ | ✓ | ✓ |
-| Batches | ✓ | ✓; stopping on user input needs the `input` group | ✓; stopping on user input needs the `input` group |
-| MCP server | ✓ | ✓ | ✓ |
-| `--elevate` | ✓ | — | — |
+| Area | Windows | KDE Plasma | GNOME | X11 (XFCE) |
+|---|---|---|---|---|
+| Screenshots, OCR | ✓ | ✓ | ✓ | ✓ |
+| Mouse and keyboard | ✓ | ✓ | ✓ | ✓ |
+| Windows | ✓ | ✓ | ✓ | ✓; never "not responding" |
+| UI elements, menus | ✓ | ✓ | ✓ | ✓ |
+| Clipboard | ✓ | ✓ | ✓ | ✓ |
+| Launch, open | ✓ | ✓ | ✓ | ✓ |
+| Monitors | ✓; power and brightness need DDC/CI | ✓; power only with one monitor | Changes aren't saved; power only with one monitor | Power only with one monitor; no brightness |
+| Sound and media | ✓ | ✓ | ✓ | ✓ |
+| Virtual desktops | Windows 10 only | ✓ | ✓ | Only the last can be removed |
+| System | ✓ | ✓ | ✓ | ✓ |
+| Batches | ✓ | ✓; stopping on user input needs the `input` group | ✓; stopping on user input needs the `input` group | ✓; stopping on user input needs the `input` group |
+| MCP server | ✓ | ✓ | ✓ | ✓ |
+| `--elevate` | ✓ | — | — | — |
 
 The details are under
 [Not implemented and known gaps](#not-implemented-and-known-gaps).
@@ -273,26 +274,35 @@ server from an administrator terminal.
 
 An agent working on your screen takes your mouse, keyboard and focus. The
 sandbox gives it a desktop of its own instead: an invisible Plasma desktop
-belonging to a separate user, `guictl`, where it can start apps and work
-with them while you keep using the computer.
+belonging to a separate user, where it can start apps and work with them
+while you keep using the computer. You can have several, each with a name,
+so that several agents each get their own; the sandbox `NAME` belongs to the
+user `guictl-NAME`.
 
 ```
-sudo guictl sandbox create            # once; --size 2560x1440 to change its size
-guictl --sandbox launch kwrite --wait-window
-guictl --sandbox screenshot -o shot.png
-guictl sandbox push report.pdf        # copies it in, prints its path there
-guictl sandbox pull /var/lib/guictl-sandbox/home/files/out.txt out.txt
-sudo guictl sandbox delete            # removes the user and everything it ran
+sudo guictl sandbox create agent1     # once; --size 2560x1440 to change its size
+guictl sandbox list                   # the sandboxes there are, and which are running
+guictl --sandbox=agent1 launch kwrite --wait-window
+guictl --sandbox=agent1 screenshot -o shot.png
+guictl --sandbox=agent1 sandbox push report.pdf   # copies it in, prints its path there
+guictl --sandbox=agent1 sandbox pull /var/lib/guictl-sandbox/agent1/home/files/out.txt out.txt
+sudo guictl sandbox delete agent1     # removes the user and everything it ran (--all for every one)
 ```
+
+Without a name, `create` makes one called `default`. A bare `--sandbox` means
+the sandbox named in `GUICTL_SANDBOX`, or else the only one there is; with
+several and neither, it fails and lists them. Setting `GUICTL_SANDBOX` in each
+agent's environment is the easy way to give each agent its own.
 
 `--sandbox` works on every command and on a whole `batch`. Files a command
 reads or writes on your side (`screenshot --output`, `clipboard set --image`,
 `clipboard get --image --output`, `batch --file`) are carried across for you.
-Through the MCP server, start a `guictl` tool call's `args` with `"--sandbox"`,
-or give `guictl_batch` `"sandbox": true`.
+Through the MCP server, start a `guictl` tool call's `args` with
+`"--sandbox=NAME"`, or give `guictl_batch` `"sandbox": "NAME"` (`true` for
+the only one).
 
 How it works: `create` adds a system user with its home in
-`/var/lib/guictl-sandbox`, and turns on lingering for it, so its systemd runs
+`/var/lib/guictl-sandbox/NAME`, and turns on lingering for it, so its systemd runs
 from boot without anyone logging in. That systemd starts a headless KWin
 (`kwin_wayland --virtual`), and KWin starts guictl's server inside it. So the
 sandbox has its own session bus, portals, accessibility bus, clipboard and
@@ -302,7 +312,7 @@ without its AT-SPI service, the server starts one itself, so `element` and
 other users (the usual `700`), none to your files. Your commands reach the
 server through a socket that only your account may use: the server checks
 who connects, and answers only the account that ran `sudo guictl sandbox
-create` (and root). Since nobody could answer Plasma's remote-control dialog
+create` for it (and root). Since nobody could answer Plasma's remote-control dialog
 in a desktop nobody sees, the server allows its own input in the sandbox
 user's portal permissions (the list KDE's own remote desktop server uses);
 that permission covers the sandbox desktop and nothing else.
@@ -310,14 +320,16 @@ that permission covers the sandbox desktop and nothing else.
 Things to know:
 
 - `create` and `delete` need root, since they add and remove a user; nothing
-  else does. Run `create` again to resize the sandbox, or to repair it after
-  updating guictl.
+  else does. Run `create NAME` again to resize that sandbox, or to repair it
+  after updating guictl.
+- Each sandbox runs its own headless KWin, Xwayland and session services,
+  a few hundred MB of memory apiece.
 - The sandbox can't put the computer to sleep, and `setup`, `mcp` and
   `--stop-on-user-input` aren't available in it.
 - Apps that allow one copy per user (Firefox, VS Code) run a separate copy
   there, with the sandbox user's own profile: logged out of everything.
-- On NixOS with `users.mutableUsers = false`, a rebuild removes the user, so
-  run `create` again afterwards.
+- On NixOS with `users.mutableUsers = false`, a rebuild removes the sandbox
+  users, so run `create` again for each afterwards.
 - GNOME isn't supported yet.
 
 ## Safety
@@ -337,7 +349,8 @@ know before you let one loose:
   nothing stops a command that is already running. On Linux this flag needs
   the [`input` group](#stopping-when-someone-uses-the-computer).
 - **Permissions on Linux** go through the desktop's own dialogs, which a person
-  has to accept; guictl doesn't try to get around any of them.
+  has to accept; guictl doesn't try to get around any of them. X11 has none:
+  there any program in the session can watch and drive the whole desktop.
 - **The MCP server** listens only on 127.0.0.1 and refuses requests from web
   pages, but any program on the computer can use it while it runs. Stop it
   with `guictl mcp stop` when you're done.
@@ -347,15 +360,22 @@ know before you let one loose:
 
 ## Linux requirements
 
-guictl supports **KDE Plasma 6** and **GNOME 45 or newer**, in a Wayland
-session. Other desktops are out of scope: most commands go through the
-compositor (KWin, or GNOME Shell), and Wayland gives ordinary programs no
-common way to manage windows or capture the screen.
+guictl supports **KDE Plasma 6** and **GNOME 45 or newer** in a Wayland
+session, and **X11 sessions**. Other Wayland desktops are out of scope: there
+most commands go through the compositor (KWin, or GNOME Shell), and Wayland
+gives ordinary programs no common way to manage windows or capture the screen.
+
+On X11 guictl talks to the X server itself and to the window manager through
+the EWMH conventions, so it should work under any current X11 desktop or
+window manager; it is tested on XFCE. X11 has no permission checks at all:
+any program in the session, guictl included, can see the whole screen, read
+what is typed and send input, without asking.
 
 ### Runtime dependencies
 
 A normal Plasma or GNOME install already has everything except OCR, and on
-Plasma clipboard images. NixOS also lacks the accessibility service under
+Plasma clipboard images. On X11 the clipboard needs `xclip` and `monitor set`
+needs `xrandr`. NixOS also lacks the accessibility service under
 Plasma; guictl starts it itself, or see [With Nix](#with-nix) for its module. Package names are Arch's.
 
 On Arch, the things to add are:
@@ -363,6 +383,7 @@ On Arch, the things to add are:
 ```
 sudo pacman -S tesseract tesseract-data-eng
 sudo pacman -S wl-clipboard   # Plasma only, for clipboard images
+sudo pacman -S xclip xorg-xrandr   # X11 only
 ```
 
 `ocr` uses English when its language pack is installed and otherwise falls back
@@ -376,9 +397,10 @@ Run this once after installing:
 guictl setup
 ```
 
-What it does depends on the desktop. Every permission it involves is a check
-the desktop makes, and guictl doesn't try to get around any: you grant them by
-running this command and by accepting the dialog.
+What it does depends on the desktop; on X11 there is nothing to do. Every
+permission it involves is a check the desktop makes, and guictl doesn't try to
+get around any: you grant them by running this command and by accepting the
+dialog.
 
 #### On KDE Plasma
 
@@ -468,7 +490,11 @@ expose their controls.
 | Both | User takeover | No on-screen indicator while an agent drives the desktop. Stopping when the user does something only works inside a `batch` with `--stop-on-user-input`. |
 | Windows | `workspace`, `window send --workspace` | Windows 10 only. They go through Explorer's undocumented interfaces, which change between builds, and Windows 11 isn't supported yet. |
 | Windows | `monitor power`, `brightness` | Need DDC/CI, so they don't work on most laptop panels or on monitors with DDC/CI switched off. |
-| Linux | `monitor power` | Works only while a single monitor is attached: Plasma and GNOME both switch every monitor at once. |
+| Linux | `monitor power` | Works only while a single monitor is attached: Plasma, GNOME and X11 all switch every monitor at once. |
+| Linux (X11) | `brightness` | Not supported. |
+| Linux (X11) | `window list` | Never reports a window as not responding: X11 window managers don't share what they find. |
+| Linux (X11) | `workspace remove` | Only the last workspace can be removed, as EWMH has no way to remove another. Workspace ids are positions, so they shift. |
+| Linux (X11) | `screenshot --window` | Shows the parts of a window that others cover only while a compositing manager runs (the default on XFCE, Cinnamon and MATE). |
 | Linux (GNOME) | `monitor set` | Not saved: lasts until a monitor is plugged in or out or the next login. |
 
 ## Building
@@ -488,7 +514,7 @@ cargo test
 runs the unit tests. They cover the logic that needs no desktop (argument
 parsing, ids, regions, monitor modes, OCR text matching) and run anywhere.
 
-### Testing on GNOME or Plasma without installing them
+### Testing on GNOME, Plasma or XFCE without installing them
 
 `nix/gnome-test.nix` boots GNOME in a QEMU virtual machine (it needs KVM) and
 does what a person would: logs in, runs `guictl setup`, accepts GNOME's
@@ -496,12 +522,16 @@ Remote Desktop dialog, logs in again so GNOME Shell loads the extension, then
 drives GNOME Text Editor with `launch`, `keyboard`, `ocr`, `screenshot`,
 `element`, `clipboard`, `window` and `wait`. `nix/plasma-test.nix` does the
 same on KDE Plasma 6 with KWrite, accepting Plasma's Remote Control dialog
-instead (no second login: Plasma needs no extension).
+instead (no second login: Plasma needs no extension). `nix/xfce-test.nix`
+does the same on XFCE under X11 with Mousepad; it has no dialog to accept, and
+also covers workspaces, monitor modes and typing characters the keyboard
+layout lacks.
 
 ```
 nix build .#checks.x86_64-linux.gnome -L      # screenshots end up in ./result
 nix run .#checks.x86_64-linux.gnome.driverInteractive
 nix build .#checks.x86_64-linux.plasma -L     # the same for Plasma
+nix build .#checks.x86_64-linux.xfce -L       # and for XFCE
 ```
 
 The second command opens a Python prompt with the VM's window on screen:

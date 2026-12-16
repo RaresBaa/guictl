@@ -1,14 +1,15 @@
 //! `guictl sandbox`: a second desktop, invisible and headless, where an agent
 //! can start apps and drive them without touching the person's screen,
-//! focus, keyboard, mouse, sound or files.
+//! focus, keyboard, mouse, sound or files. There can be several, each with
+//! a name, so that several agents can each have one.
 //!
-//! It belongs to its own system user, `guictl`. That user's systemd runs a
+//! Each belongs to its own system user, `guictl-<name>`. That user's systemd runs a
 //! headless KWin (`kwin_wayland --virtual`), and KWin starts guictl's server
 //! inside that desktop, so the server and every app it launches get the
 //! user's own session bus, portals, accessibility bus, PipeWire and home.
 //! The person's commands reach the server through a Unix socket: `guictl
-//! --sandbox <command>` sends the command there, together with any file it
-//! reads, and gets back the result and any file it wrote.
+//! --sandbox=<name> <command>` sends the command there, together with any
+//! file it reads, and gets back the result and any file it wrote.
 //!
 //! `create` and `delete` change the system (a user, linger, a unit), so they
 //! need root, and are meant to be run with sudo. Everything else runs as the
@@ -32,12 +33,16 @@ use std::path::{Path, PathBuf};
 use std::process::Command as Process;
 use std::time::{Duration, Instant};
 
-/// The sandbox's user. A fixed name, so `delete` can't be pointed at a
-/// person's account.
-const USER: &str = "guictl";
-/// Root-owned: the record of who may use the sandbox, and the user's home
-/// and the server's socket below it.
+/// Every sandbox's user is this and the sandbox's name, so `delete` can't
+/// be pointed at a person's account.
+const USER_PREFIX: &str = "guictl-";
+/// User names can be 32 characters long at most.
+const MAX_NAME: usize = 24;
+/// Root-owned: a directory per sandbox, with the record of who may use it,
+/// and its user's home and the server's socket below that.
 const STATE_DIR: &str = "/var/lib/guictl-sandbox";
+/// Names the sandbox a bare `--sandbox` means.
+const SANDBOX_ENV: &str = "GUICTL_SANDBOX";
 /// The unit's name gives the server and every app it starts this app id
 /// in the portals' eyes ("app-<id>.service"), which is what the sandbox
 /// pre-authorizes for remote control.
@@ -64,22 +69,97 @@ fn state_dir() -> PathBuf {
 /// (the portal's consent dialog) knows nobody is there.
 pub const IN_SANDBOX: &str = "GUICTL_IN_SANDBOX";
 
-fn config_path() -> PathBuf {
-    state_dir().join("sandbox.json")
+/// The name is part of a user name and of paths, so it's kept to what
+/// both accept everywhere.
+fn check_name(name: &str) -> Result<(), CmdError> {
+    let valid = (1..=MAX_NAME).contains(&name.len())
+        && name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    if valid {
+        Ok(())
+    } else {
+        Err(CmdError::invalid_args(format!(
+            "`{name}` can't name a sandbox: use up to {MAX_NAME} lowercase letters, digits and dashes, starting with a letter"
+        )))
+    }
 }
 
-fn home_dir() -> PathBuf {
-    Path::new(STATE_DIR).join("home")
+/// One sandbox, by a name that has been checked.
+struct Sandbox {
+    name: String,
 }
 
-/// Owned by the sandbox user, so its server can create the socket here, and
-/// open to everyone to pass through: the server itself checks who connects.
-fn run_dir() -> PathBuf {
-    state_dir().join("run")
+impl Sandbox {
+    fn new(name: &str) -> Result<Self, CmdError> {
+        check_name(name)?;
+        Ok(Self { name: name.to_string() })
+    }
+
+    fn user(&self) -> String {
+        format!("{USER_PREFIX}{}", self.name)
+    }
+
+    fn dir(&self) -> PathBuf {
+        state_dir().join(&self.name)
+    }
+
+    fn config_path(&self) -> PathBuf {
+        self.dir().join("sandbox.json")
+    }
+
+    fn home_dir(&self) -> PathBuf {
+        Path::new(STATE_DIR).join(&self.name).join("home")
+    }
+
+    /// Owned by the sandbox user, so its server can create the socket here,
+    /// and open to everyone to pass through: the server itself checks who
+    /// connects.
+    fn run_dir(&self) -> PathBuf {
+        self.dir().join("run")
+    }
+
+    fn socket_path(&self) -> PathBuf {
+        self.run_dir().join("control.sock")
+    }
+
+    /// Root-owned data directory, first in the sandbox desktop's XDG_DATA_DIRS.
+    fn share_dir(&self) -> PathBuf {
+        self.dir().join("share")
+    }
+
+    fn read_config(&self) -> Option<Config> {
+        serde_json::from_str(&std::fs::read_to_string(self.config_path()).ok()?).ok()
+    }
 }
 
-fn socket_path() -> PathBuf {
-    run_dir().join("control.sock")
+/// The sandboxes that exist, by name.
+fn sandbox_names() -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(state_dir()) else { return Vec::new() };
+    let mut names: Vec<String> = entries
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|name| check_name(name).is_ok() && state_dir().join(name).join("sandbox.json").exists())
+        .collect();
+    names.sort();
+    names
+}
+
+/// The sandbox a command is for: the one `--sandbox=NAME` names, else the
+/// one in GUICTL_SANDBOX, else the only one there is.
+fn select(selected: Option<&str>) -> Result<Sandbox, CmdError> {
+    let from_env = std::env::var(SANDBOX_ENV).ok().filter(|name| !name.is_empty());
+    if let Some(name) = selected.or(from_env.as_deref()) {
+        return Sandbox::new(name);
+    }
+    match sandbox_names().as_slice() {
+        [] => Err(CmdError::not_found(
+            "there is no sandbox on this computer; `sudo guictl sandbox create [NAME]` sets one up",
+        )),
+        [one] => Sandbox::new(one),
+        names => Err(CmdError::invalid_args(format!(
+            "there are several sandboxes ({}); pick one with --sandbox=NAME or {SANDBOX_ENV}=NAME",
+            names.join(", ")
+        ))),
+    }
 }
 
 /// Written by `create`, as root; read by the server and by `status`.
@@ -92,19 +172,19 @@ struct Config {
     height: u32,
 }
 
-fn read_config() -> Option<Config> {
-    serde_json::from_str(&std::fs::read_to_string(config_path()).ok()?).ok()
-}
-
-pub fn run(cmd: SandboxCmd) -> CmdResult {
+/// `selected` is the name given with `--sandbox=NAME`, for the commands
+/// that don't take one of their own.
+pub fn run(cmd: SandboxCmd, selected: Option<&str>) -> CmdResult {
     match cmd {
-        SandboxCmd::Create { size } => create(&size),
-        SandboxCmd::Delete => delete(),
-        SandboxCmd::Status => status(),
-        SandboxCmd::Push { file, name } => push(&file, name.as_deref()),
-        SandboxCmd::Pull { path, output } => pull(&path, &output),
-        SandboxCmd::Serve { inner: false } => serve_outer(),
-        SandboxCmd::Serve { inner: true } => serve_inner(),
+        SandboxCmd::Create { name, size } => create(&Sandbox::new(&name)?, &size),
+        SandboxCmd::Delete { name: Some(name), .. } => delete(&Sandbox::new(&name)?),
+        SandboxCmd::Delete { name: None, .. } => delete_all(),
+        SandboxCmd::List => list(),
+        SandboxCmd::Status { name } => status(name.as_deref().or(selected)),
+        SandboxCmd::Push { file, name } => push(&select(selected)?, &file, name.as_deref()),
+        SandboxCmd::Pull { path, output } => pull(&select(selected)?, &path, &output),
+        SandboxCmd::Serve { name, inner: false } => serve_outer(&Sandbox::new(&name)?),
+        SandboxCmd::Serve { name, inner: true } => serve_inner(&Sandbox::new(&name)?),
     }
 }
 
@@ -170,9 +250,9 @@ fn run_tool(program: &str, args: &[&str]) -> Result<String, CmdError> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// The sandbox user's uid and home, from the system's user database.
-fn passwd_entry() -> Option<(u32, PathBuf)> {
-    let out = Process::new("getent").args(["passwd", USER]).output().ok()?;
+/// A user's uid and home, from the system's user database.
+fn passwd_entry(user: &str) -> Option<(u32, PathBuf)> {
+    let out = Process::new("getent").args(["passwd", user]).output().ok()?;
     let line = String::from_utf8_lossy(&out.stdout);
     let fields: Vec<&str> = line.trim().split(':').collect();
     Some((fields.get(2)?.parse().ok()?, PathBuf::from(fields.get(5)?)))
@@ -200,11 +280,6 @@ fn make_dir(path: &Path, mode: u32) -> Result<(), CmdError> {
         .map_err(|e| CmdError::os(format!("could not create {}: {e}", path.display())))
 }
 
-/// Root-owned data directory, first in the sandbox desktop's XDG_DATA_DIRS.
-fn share_dir() -> PathBuf {
-    state_dir().join("share")
-}
-
 /// What the unit runs: this same binary, by its stable name on PATH when
 /// that is this binary (on NixOS a store path changes with every update),
 /// and through the Nix wrapper when there is one, since that brings
@@ -228,19 +303,20 @@ fn unit_program(exe: &Path) -> Result<PathBuf, CmdError> {
     Ok(program)
 }
 
-/// Runs `systemctl --user` as the sandbox user, against its own manager.
-fn user_systemctl(uid: u32, args: &[&str]) -> Result<String, CmdError> {
+/// Runs `systemctl --user` as a sandbox's user, against its own manager.
+fn user_systemctl(user: &str, uid: u32, args: &[&str]) -> Result<String, CmdError> {
     let runtime = format!("XDG_RUNTIME_DIR=/run/user/{uid}");
     let bus = format!("DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus");
-    let mut full = vec!["-u", USER, "--", "env", runtime.as_str(), bus.as_str(), "systemctl", "--user"];
+    let mut full = vec!["-u", user, "--", "env", runtime.as_str(), bus.as_str(), "systemctl", "--user"];
     full.extend_from_slice(args);
     run_tool("runuser", &full)
 }
 
 // ---- create / delete / status ----
 
-fn create(size: &str) -> CmdResult {
+fn create(sandbox: &Sandbox, size: &str) -> CmdResult {
     require_root("create")?;
+    let user = sandbox.user();
     let (width, height) = parse_size(size)?;
     // sudo records who ran it; that account is the one the server answers.
     let owner_uid = std::env::var("SUDO_UID")
@@ -263,11 +339,12 @@ fn create(size: &str) -> CmdResult {
     let guictl = unit_program(&exe)?;
 
     make_dir(Path::new(STATE_DIR), 0o755)?;
-    let uid = match passwd_entry() {
-        Some((uid, home)) if home == home_dir() => uid,
+    make_dir(&sandbox.dir(), 0o755)?;
+    let uid = match passwd_entry(&user) {
+        Some((uid, home)) if home == sandbox.home_dir() => uid,
         Some((_, home)) => {
             return Err(CmdError::invalid_args(format!(
-                "a user named `{USER}` already exists (home {}) and isn't the sandbox's; remove or rename it first",
+                "a user named `{user}` already exists (home {}) and isn't this sandbox's; remove or rename it, or pick another name",
                 home.display()
             )));
         }
@@ -275,7 +352,7 @@ fn create(size: &str) -> CmdResult {
             let shell = find_in_path("nologin")
                 .or_else(|| ["/usr/sbin/nologin", "/sbin/nologin", "/usr/bin/nologin"].iter().map(PathBuf::from).find(|p| p.exists()))
                 .unwrap_or_else(|| PathBuf::from("/bin/false"));
-            let home = home_dir();
+            let home = sandbox.home_dir();
             run_tool(
                 "useradd",
                 &[
@@ -288,23 +365,23 @@ fn create(size: &str) -> CmdResult {
                     &shell.to_string_lossy(),
                     "--comment",
                     "guictl sandbox desktop",
-                    USER,
+                    &user,
                 ],
             )?;
-            passwd_entry().map(|(uid, _)| uid).ok_or_else(|| CmdError::os(format!("useradd made no `{USER}` user")))?
+            passwd_entry(&user).map(|(uid, _)| uid).ok_or_else(|| CmdError::os(format!("useradd made no `{user}` user")))?
         }
     };
 
     let config = Config { owner_uid, uid, width, height };
-    write_file(&config_path(), &serde_json::to_string_pretty(&config).unwrap(), 0o644)?;
-    make_dir(&home_dir(), 0o700)?;
-    make_dir(&run_dir(), 0o755)?;
+    write_file(&sandbox.config_path(), &serde_json::to_string_pretty(&config).unwrap(), 0o644)?;
+    make_dir(&sandbox.home_dir(), 0o700)?;
+    make_dir(&sandbox.run_dir(), 0o755)?;
 
     // KWin lets a program take screenshots only if a .desktop entry for it
     // says so, and only believes entries in root-owned data directories.
     // This one is, and the server puts it first in the desktop's
     // XDG_DATA_DIRS.
-    let applications = share_dir().join("applications");
+    let applications = sandbox.share_dir().join("applications");
     make_dir(&applications, 0o755)?;
     write_file(
         &applications.join(format!("{APP_ID}.desktop")),
@@ -318,7 +395,7 @@ fn create(size: &str) -> CmdResult {
 
     // The unit, enabled by hand-made link so the user's manager starts it on
     // its own whenever it starts (at boot, through linger).
-    let units = home_dir().join(".config/systemd/user");
+    let units = sandbox.home_dir().join(".config/systemd/user");
     make_dir(&units.join("default.target.wants"), 0o755)?;
     // PATH as sudo passed it, less the person's own directories: the
     // sandbox user can't (and shouldn't) run programs from their home.
@@ -336,8 +413,9 @@ fn create(size: &str) -> CmdResult {
         0o644,
     )?;
     let unit = format!(
-        "[Unit]\nDescription=guictl sandbox: a headless desktop for AI agents\n\n[Service]\nExecStart=\"{}\" sandbox serve\nEnvironment=\"PATH={}\"\nRestart=on-failure\nRestartSec=2\n\n[Install]\nWantedBy=default.target\n",
+        "[Unit]\nDescription=guictl sandbox: a headless desktop for AI agents\n\n[Service]\nExecStart=\"{}\" sandbox serve --name {}\nEnvironment=\"PATH={}\"\nRestart=on-failure\nRestartSec=2\n\n[Install]\nWantedBy=default.target\n",
         guictl.display(),
+        sandbox.name,
         path_env.replace('"', ""),
     );
     write_file(&units.join(UNIT), &unit, 0o644)?;
@@ -345,27 +423,27 @@ fn create(size: &str) -> CmdResult {
     let _ = std::fs::remove_file(&link);
     std::os::unix::fs::symlink(format!("../{UNIT}"), &link)
         .map_err(|e| CmdError::os(format!("could not enable {UNIT}: {e}")))?;
-    for dir in [home_dir(), run_dir()] {
-        run_tool("chown", &["-R", &format!("{USER}:{USER}"), &dir.to_string_lossy()])?;
+    for dir in [sandbox.home_dir(), sandbox.run_dir()] {
+        run_tool("chown", &["-R", &format!("{user}:{user}"), &dir.to_string_lossy()])?;
     }
 
     // Linger starts the user's systemd now and at every boot, without anyone
     // logging in as it.
-    run_tool("loginctl", &["enable-linger", USER])?;
+    run_tool("loginctl", &["enable-linger", &user])?;
     let bus = PathBuf::from(format!("/run/user/{uid}/bus"));
     let deadline = Instant::now() + Duration::from_secs(15);
     while !bus.exists() {
         if Instant::now() > deadline {
-            return Err(CmdError::timeout(format!("the `{USER}` user's systemd didn't start (no {})", bus.display())));
+            return Err(CmdError::timeout(format!("the `{user}` user's systemd didn't start (no {})", bus.display())));
         }
         std::thread::sleep(Duration::from_millis(200));
     }
-    user_systemctl(uid, &["daemon-reload"])?;
-    user_systemctl(uid, &["restart", UNIT])?;
+    user_systemctl(&user, uid, &["daemon-reload"])?;
+    user_systemctl(&user, uid, &["restart", UNIT])?;
 
     let deadline = Instant::now() + Duration::from_secs(30);
     let pid = loop {
-        if let Ok(reply) = request(&json!({ "op": "ping" }), &[]) {
+        if let Ok(reply) = request(sandbox, &json!({ "op": "ping" }), &[]) {
             break reply.0["pid"].as_u64();
         }
         if Instant::now() > deadline {
@@ -377,33 +455,35 @@ fn create(size: &str) -> CmdResult {
     };
     let mut out = json!({
         "ok": true,
-        "user": USER,
+        "name": sandbox.name,
+        "user": user,
         "uid": uid,
         "width": width,
         "height": height,
         "server_pid": pid,
-        "usage": "Run any command in the sandbox with `guictl --sandbox <command>`, e.g. `guictl --sandbox launch kwrite --wait-window`. `guictl sandbox push/pull` copy files in and out.",
+        "usage": format!("Run any command in the sandbox with `guictl --sandbox={0} <command>`, e.g. `guictl --sandbox={0} launch kwrite --wait-window`. `guictl --sandbox={0} sandbox push/pull` copy files in and out.", sandbox.name),
     });
     if Path::new("/etc/NIXOS").exists() {
         out["note"] = json!(
-            "On NixOS with users.mutableUsers = false, the next rebuild removes this user; run `sudo guictl sandbox create` again after it."
+            format!("On NixOS with users.mutableUsers = false, the next rebuild removes this user; run `sudo guictl sandbox create {}` again after it.", sandbox.name)
         );
     }
     Ok(out)
 }
 
-fn delete() -> CmdResult {
+fn delete(sandbox: &Sandbox) -> CmdResult {
     require_root("delete")?;
+    let user = sandbox.user();
     let mut removed_user = false;
-    if let Some((uid, home)) = passwd_entry() {
-        if home != home_dir() {
+    if let Some((uid, home)) = passwd_entry(&user) {
+        if home != sandbox.home_dir() {
             return Err(CmdError::invalid_args(format!(
-                "the user `{USER}` isn't the sandbox's (its home is {}), so it was left alone",
+                "the user `{user}` isn't the sandbox's (its home is {}), so it was left alone",
                 home.display()
             )));
         }
-        let _ = run_tool("loginctl", &["disable-linger", USER]);
-        let _ = run_tool("loginctl", &["terminate-user", USER]);
+        let _ = run_tool("loginctl", &["disable-linger", &user]);
+        let _ = run_tool("loginctl", &["terminate-user", &user]);
         // Give everything it ran a moment to exit, then make sure.
         let uid_text = uid.to_string();
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -412,30 +492,87 @@ fn delete() -> CmdResult {
         }
         let _ = Process::new("pkill").args(["-KILL", "-u", &uid_text]).status();
         std::thread::sleep(Duration::from_millis(300));
-        run_tool("userdel", &[USER])?;
+        run_tool("userdel", &[&user])?;
         // Some systems keep the user's group; it's the sandbox's alone.
-        let _ = Process::new("groupdel").arg(USER).output();
+        let _ = Process::new("groupdel").arg(&user).output();
         removed_user = true;
     }
-    let existed = Path::new(STATE_DIR).exists();
+    let dir = sandbox.dir();
+    let existed = dir.exists();
     if existed {
-        std::fs::remove_dir_all(STATE_DIR).map_err(|e| CmdError::os(format!("could not remove {STATE_DIR}: {e}")))?;
+        std::fs::remove_dir_all(&dir).map_err(|e| CmdError::os(format!("could not remove {}: {e}", dir.display())))?;
     }
-    Ok(json!({ "ok": true, "removed_user": removed_user, "removed_files": existed }))
+    if !removed_user && !existed {
+        return Err(CmdError::not_found(format!("there is no sandbox named `{}`", sandbox.name)));
+    }
+    // Only succeeds once the last sandbox is gone.
+    let _ = std::fs::remove_dir(STATE_DIR);
+    Ok(json!({ "ok": true, "name": sandbox.name, "removed_user": removed_user, "removed_files": existed }))
 }
 
-fn status() -> CmdResult {
-    let Some(config) = read_config() else {
-        return Ok(json!({ "created": false, "hint": "`sudo guictl sandbox create` sets it up" }));
+fn delete_all() -> CmdResult {
+    require_root("delete --all")?;
+    let mut removed = Vec::new();
+    for name in sandbox_names() {
+        delete(&Sandbox::new(&name)?)?;
+        removed.push(name);
+    }
+    Ok(json!({ "ok": true, "removed": removed }))
+}
+
+fn list() -> CmdResult {
+    let sandboxes: Vec<Value> = sandbox_names()
+        .iter()
+        .filter_map(|name| {
+            let sandbox = Sandbox::new(name).ok()?;
+            let config = sandbox.read_config()?;
+            let mut entry = json!({
+                "name": name,
+                "user": sandbox.user(),
+                "width": config.width,
+                "height": config.height,
+                "owner_uid": config.owner_uid,
+                "running": false,
+            });
+            match request(&sandbox, &json!({ "op": "ping" }), &[]) {
+                Ok((reply, _)) => {
+                    entry["running"] = json!(true);
+                    entry["server_pid"] = reply["pid"].clone();
+                }
+                // Only a running server refuses someone else's account.
+                Err(e) if e.code == "permission_denied" => entry["running"] = json!(true),
+                Err(_) => {}
+            }
+            Some(entry)
+        })
+        .collect();
+    Ok(json!({ "sandboxes": sandboxes }))
+}
+
+fn status(selected: Option<&str>) -> CmdResult {
+    let sandbox = match select(selected) {
+        Ok(sandbox) => sandbox,
+        Err(e) if e.code == "not_found" => {
+            return Ok(json!({ "created": false, "hint": "`sudo guictl sandbox create [NAME]` sets one up" }));
+        }
+        Err(e) => return Err(e),
+    };
+    let Some(config) = sandbox.read_config() else {
+        return Ok(json!({
+            "name": sandbox.name,
+            "created": false,
+            "hint": format!("`sudo guictl sandbox create {}` sets it up", sandbox.name),
+        }));
     };
     let mut out = json!({
+        "name": sandbox.name,
         "created": true,
-        "user": USER,
+        "user": sandbox.user(),
         "width": config.width,
         "height": config.height,
         "running": false,
     });
-    match request(&json!({ "op": "ping" }), &[]) {
+    match request(&sandbox, &json!({ "op": "ping" }), &[]) {
         Ok((reply, _)) => {
             out["running"] = json!(true);
             out["server_pid"] = reply["pid"].clone();
@@ -497,23 +634,26 @@ fn read_frame(r: &mut impl Read) -> io::Result<Option<(Value, Vec<Vec<u8>>)>> {
 
 // ---- the client ----
 
-fn connect() -> Result<UnixStream, CmdError> {
-    UnixStream::connect(socket_path()).map_err(|e| {
-        if read_config().is_none() {
-            CmdError::not_found("there is no sandbox on this computer; `sudo guictl sandbox create` sets one up")
+fn connect(sandbox: &Sandbox) -> Result<UnixStream, CmdError> {
+    let name = &sandbox.name;
+    UnixStream::connect(sandbox.socket_path()).map_err(|e| {
+        if sandbox.read_config().is_none() {
+            CmdError::not_found(format!(
+                "there is no sandbox named `{name}` on this computer; `sudo guictl sandbox create {name}` sets one up, and `guictl sandbox list` shows those there are"
+            ))
         } else if e.kind() == io::ErrorKind::PermissionDenied {
-            CmdError::permission_denied(format!("could not reach the sandbox's server: {e}"))
+            CmdError::permission_denied(format!("could not reach the server of sandbox `{name}`: {e}"))
         } else {
             CmdError::os(format!(
-                "the sandbox's server isn't answering ({e}); `sudo guictl sandbox create` restarts it"
+                "the server of sandbox `{name}` isn't answering ({e}); `sudo guictl sandbox create {name}` restarts it"
             ))
         }
     })
 }
 
 /// One request and its answer, on a connection of its own.
-fn request(header: &Value, blobs: &[&[u8]]) -> Result<(Value, Vec<Vec<u8>>), CmdError> {
-    let mut stream = connect()?;
+fn request(sandbox: &Sandbox, header: &Value, blobs: &[&[u8]]) -> Result<(Value, Vec<Vec<u8>>), CmdError> {
+    let mut stream = connect(sandbox)?;
     exchange(&mut stream, header, blobs)
 }
 
@@ -691,10 +831,10 @@ fn print_error(code: &str, message: &str, pretty: bool) {
     eprintln!("{}", if pretty { serde_json::to_string_pretty(&body).unwrap() } else { body.to_string() });
 }
 
-/// `guictl --sandbox <command>`: runs the command in the sandbox and prints
-/// what it printed. Returns the process's exit code.
-pub fn forward(command: Command, pretty: bool) -> i32 {
-    match forward_inner(command, pretty) {
+/// `guictl --sandbox[=NAME] <command>`: runs the command in the sandbox and
+/// prints what it printed. Returns the process's exit code.
+pub fn forward(command: Command, selected: Option<&str>, pretty: bool) -> i32 {
+    match forward_inner(command, selected, pretty) {
         Ok(code) => code,
         Err(err) => {
             crate::output::print_err(&err, pretty);
@@ -703,11 +843,11 @@ pub fn forward(command: Command, pretty: bool) -> i32 {
     }
 }
 
-/// The arguments less the `--sandbox` that sent them here (the first one
-/// before any `--`).
+/// The arguments less the `--sandbox[=NAME]` that sent them here (the first
+/// one before any `--`).
 pub(crate) fn without_flag(mut argv: Vec<String>) -> Vec<String> {
     let end = argv.iter().position(|a| a == "--").unwrap_or(argv.len());
-    if let Some(i) = argv[..end].iter().position(|a| a == "--sandbox") {
+    if let Some(i) = argv[..end].iter().position(|a| a == "--sandbox" || a.starts_with("--sandbox=")) {
         argv.remove(i);
     }
     argv
@@ -715,8 +855,8 @@ pub(crate) fn without_flag(mut argv: Vec<String>) -> Vec<String> {
 
 /// One command in the sandbox, for the MCP server: its result, plus the
 /// picture when it is a screenshot to `--output -`.
-pub(crate) fn run_one(argv: &[String]) -> Result<(Value, Option<Vec<u8>>), CmdError> {
-    let mut stream = connect()?;
+pub(crate) fn run_one(argv: &[String], selected: Option<&str>) -> Result<(Value, Option<Vec<u8>>), CmdError> {
+    let mut stream = connect(&select(selected)?)?;
     let mut transfers = Transfers::default();
     let prepared = prepare(argv, &mut transfers, false)?;
     let (mut value, bytes) = send(&mut stream, json!({ "op": "run", "argv": prepared }), transfers)?;
@@ -727,14 +867,14 @@ pub(crate) fn run_one(argv: &[String]) -> Result<(Value, Option<Vec<u8>>), CmdEr
 }
 
 /// A batch in the sandbox, for the MCP server.
-pub(crate) fn run_steps(steps: Vec<Vec<String>>) -> CmdResult {
-    send_batch(&mut connect()?, steps)
+pub(crate) fn run_steps(steps: Vec<Vec<String>>, selected: Option<&str>) -> CmdResult {
+    send_batch(&mut connect(&select(selected)?)?, steps)
 }
 
-fn forward_inner(command: Command, pretty: bool) -> Result<i32, CmdError> {
+fn forward_inner(command: Command, selected: Option<&str>, pretty: bool) -> Result<i32, CmdError> {
     // The arguments as typed, less the flag that sent them here.
     let argv = without_flag(std::env::args().skip(1).collect());
-    let mut stream = connect()?;
+    let mut stream = connect(&select(selected)?)?;
     if let Command::Batch(BatchArgs { file, lines, stop_on_user_input }) = command {
         if stop_on_user_input {
             return Err(CmdError::invalid_args(
@@ -809,7 +949,7 @@ fn forward_lines(stream: &mut UnixStream) -> Result<i32, CmdError> {
     Ok(0)
 }
 
-fn push(file: &str, name: Option<&str>) -> CmdResult {
+fn push(sandbox: &Sandbox, file: &str, name: Option<&str>) -> CmdResult {
     let bytes = std::fs::read(file).map_err(|e| CmdError::invalid_args(format!("could not read {file}: {e}")))?;
     let name = match name {
         Some(name) => name.to_string(),
@@ -818,12 +958,12 @@ fn push(file: &str, name: Option<&str>) -> CmdResult {
             .map(|n| n.to_string_lossy().into_owned())
             .ok_or_else(|| CmdError::invalid_args(format!("{file} has no file name; give one with --name")))?,
     };
-    let (reply, _) = request(&json!({ "op": "push", "name": name }), &[&bytes])?;
+    let (reply, _) = request(sandbox, &json!({ "op": "push", "name": name }), &[&bytes])?;
     reply_value(reply)
 }
 
-fn pull(path: &str, output: &str) -> CmdResult {
-    let (reply, blobs) = request(&json!({ "op": "pull", "path": path }), &[])?;
+fn pull(sandbox: &Sandbox, path: &str, output: &str) -> CmdResult {
+    let (reply, blobs) = request(sandbox, &json!({ "op": "pull", "path": path }), &[])?;
     let value = reply_value(reply)?;
     let bytes = blobs.into_iter().next().unwrap_or_default();
     std::fs::write(output, &bytes).map_err(|e| CmdError::os(format!("could not write {output}: {e}")))?;
@@ -858,8 +998,10 @@ fn error_from(value: &Value) -> CmdError {
 /// Started by the sandbox user's systemd: runs a headless KWin, which in
 /// turn starts the real server (`serve --inner`) inside its desktop, with
 /// the desktop's WAYLAND_DISPLAY and DISPLAY set, and exits when it does.
-fn serve_outer() -> CmdResult {
-    let config = read_config().ok_or_else(|| CmdError::not_found(format!("{} is missing", config_path().display())))?;
+fn serve_outer(sandbox: &Sandbox) -> CmdResult {
+    let config = sandbox
+        .read_config()
+        .ok_or_else(|| CmdError::not_found(format!("{} is missing", sandbox.config_path().display())))?;
     let kwin = find_in_path("kwin_wayland").ok_or_else(|| CmdError::unsupported("kwin_wayland is not on PATH"))?;
     let exe = std::env::current_exe().map_err(|e| CmdError::os(format!("could not find guictl's own path: {e}")))?;
     // A user started by systemd has none of what a login sets up (on NixOS
@@ -878,7 +1020,7 @@ fn serve_outer() -> CmdResult {
         .or_else(|| std::env::var("XDG_DATA_DIRS").ok())
         .filter(|d| !d.is_empty())
         .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
-    env.insert("XDG_DATA_DIRS".into(), format!("{}:{data_dirs}", share_dir().display()));
+    env.insert("XDG_DATA_DIRS".into(), format!("{}:{data_dirs}", sandbox.share_dir().display()));
     // Set where accessibility is off (NixOS without its AT-SPI service); the
     // sandbox starts its own accessibility bus, and GTK apps would ignore it.
     env.remove("NO_AT_BRIDGE");
@@ -888,7 +1030,7 @@ fn serve_outer() -> CmdResult {
         .args(["--virtual", "--no-lockscreen", "--xwayland", "--socket", WAYLAND_SOCKET])
         .args(["--width", &config.width.to_string(), "--height", &config.height.to_string()])
         .arg("--exit-with-session")
-        .arg(format!("{} sandbox serve --inner", exe.display()))
+        .arg(format!("{} sandbox serve --name {} --inner", exe.display(), sandbox.name))
         .env("XDG_SESSION_TYPE", "wayland")
         .env("XDG_CURRENT_DESKTOP", "KDE")
         .env("XDG_SESSION_DESKTOP", "KDE")
@@ -1020,8 +1162,10 @@ fn start_accessibility_bus() {
     }
 }
 
-fn serve_inner() -> CmdResult {
-    let config = read_config().ok_or_else(|| CmdError::not_found(format!("{} is missing", config_path().display())))?;
+fn serve_inner(sandbox: &Sandbox) -> CmdResult {
+    let config = sandbox
+        .read_config()
+        .ok_or_else(|| CmdError::not_found(format!("{} is missing", sandbox.config_path().display())))?;
     publish_environment();
     start_accessibility_bus();
     authorize_remote_control();
@@ -1035,7 +1179,7 @@ fn serve_inner() -> CmdResult {
         eprintln!("screenshots won't work in the sandbox: {}", e.message);
     }
 
-    let path = socket_path();
+    let path = sandbox.socket_path();
     let _ = std::fs::remove_file(&path);
     let listener = UnixListener::bind(&path).map_err(|e| CmdError::os(format!("could not listen on {}: {e}", path.display())))?;
     // Anyone may connect; only the owner gets an answer (see `serve_connection`).
@@ -1064,7 +1208,7 @@ fn serve_connection(mut stream: UnixStream, worker: &Worker, allowed: &[u32]) {
     if !uid.is_some_and(|uid| allowed.contains(&uid)) {
         let _ = write_frame(
             &mut stream,
-            &json!({ "refused": "this sandbox belongs to another account; only the one that ran `sudo guictl sandbox create` can use it" }),
+            &json!({ "refused": "this sandbox belongs to another account; only the one that ran `sudo guictl sandbox create` for it can use it" }),
             &[],
         );
         return;
@@ -1134,8 +1278,10 @@ fn handle(header: Value, blobs: Vec<Vec<u8>>, worker: &Worker) -> (Value, Vec<Ve
     }
 }
 
-fn files_dir() -> PathBuf {
-    std::env::var_os("HOME").map_or_else(home_dir, PathBuf::from).join("files")
+fn files_dir() -> Result<PathBuf, CmdError> {
+    std::env::var_os("HOME")
+        .map(|home| PathBuf::from(home).join("files"))
+        .ok_or_else(|| CmdError::os("the sandbox's server has no HOME to keep files in"))
 }
 
 fn push_file(header: &Value, blobs: Vec<Vec<u8>>) -> Result<String, CmdError> {
@@ -1144,7 +1290,7 @@ fn push_file(header: &Value, blobs: Vec<Vec<u8>>) -> Result<String, CmdError> {
         .file_name()
         .filter(|n| !n.is_empty())
         .ok_or_else(|| CmdError::invalid_args(format!("`{name}` isn't a usable file name")))?;
-    let dir = files_dir();
+    let dir = files_dir()?;
     std::fs::create_dir_all(&dir).map_err(|e| CmdError::os(format!("could not create {}: {e}", dir.display())))?;
     let path = dir.join(name);
     std::fs::write(&path, blobs.into_iter().next().unwrap_or_default())
@@ -1246,6 +1392,26 @@ mod tests {
         assert!(parse_size("1920").is_err());
         assert!(parse_size("10x10").is_err());
         assert!(parse_size("axb").is_err());
+    }
+
+    #[test]
+    fn names_fit_a_user_name() {
+        for good in ["default", "agent-1", "a", "abcdefghijklmnopqrstuvwx"] {
+            assert!(check_name(good).is_ok(), "{good}");
+        }
+        for bad in ["", "Agent", "1agent", "-x", "a_b", "a.b", "a/b", "../x", "abcdefghijklmnopqrstuvwxy"] {
+            assert!(check_name(bad).is_err(), "{bad}");
+        }
+        assert_eq!(Sandbox::new("ci").unwrap().user(), "guictl-ci");
+    }
+
+    #[test]
+    fn the_sandbox_flag_is_taken_out_in_either_spelling() {
+        for given in [vec!["--sandbox", "window", "list"], vec!["--sandbox=ci", "window", "list"], vec!["window", "--sandbox=ci", "list"]] {
+            assert_eq!(without_flag(strings(&given)), strings(&["window", "list"]));
+        }
+        let after_dashes = strings(&["launch", "--", "app", "--sandbox=ci"]);
+        assert_eq!(without_flag(after_dashes.clone()), after_dashes);
     }
 
     #[test]

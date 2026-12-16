@@ -1,12 +1,14 @@
-//! Linux backend, for KDE Plasma 6 and GNOME (45+) on Wayland. Most of it
-//! talks to the compositor (KWin, or GNOME Shell through guictl's own
-//! extension) and the usual desktop services over D-Bus.
+//! Linux backend, for KDE Plasma 6 and GNOME (45+) on Wayland, and for X11
+//! sessions. On Wayland most of it talks to the compositor (KWin, or GNOME
+//! Shell through guictl's own extension), on X11 to the X server; the rest
+//! goes to the usual desktop services over D-Bus.
 
 pub(crate) mod dbus;
 mod gnome;
 mod kwin;
 mod mutter;
 mod portal;
+mod x11;
 
 pub mod audio;
 pub mod brightness;
@@ -49,6 +51,9 @@ pub fn unavailable() -> Vec<&'static str> {
     if !input::available() {
         missing.push("batch --stop-on-user-input");
     }
+    if gnome::is_x11() {
+        missing.push("brightness");
+    }
     if gnome::is_gnome() && !gnome::ready() {
         missing.extend([
             "mouse", "window", "workspace", "clipboard text", "clipboard image", "screenshot", "ocr",
@@ -65,10 +70,10 @@ pub const NOT_IMPLEMENTED: &[&str] = &[];
 /// The Linux part of `guictl guide`: what differs between the desktops,
 /// then what they share.
 pub fn guide() -> String {
-    if gnome::is_gnome() {
-        format!("{GUIDE_GNOME}{GUIDE_SHARED}{GUIDE_GNOME_MONITORS}")
-    } else {
-        format!("{GUIDE_KDE}{GUIDE_SHARED}{GUIDE_KDE_MONITORS}")
+    match gnome::desktop() {
+        gnome::Desktop::X11 => format!("{GUIDE_X11}{GUIDE_SHARED}{GUIDE_X11_MONITORS}"),
+        gnome::Desktop::Gnome => format!("{GUIDE_GNOME}{GUIDE_SHARED}{GUIDE_GNOME_MONITORS}"),
+        gnome::Desktop::Kde => format!("{GUIDE_KDE}{GUIDE_SHARED}{GUIDE_KDE_MONITORS}"),
     }
 }
 
@@ -81,14 +86,17 @@ const GUIDE_KDE: &str = r#"ON THIS SYSTEM (Linux, KDE Plasma on Wayland)
   host), not guictl. If a command fails with code 4 "permission denied",
   tell the user to accept that dialog, then run the command again. Running
   guictl from another program may ask again.
-- If `guictl sandbox status` says "running", the user has set up a separate,
-  invisible desktop for agents. Put --sandbox on a command (or on a whole
-  batch) to run it there: nothing you do there reaches the user's screen,
-  mouse, keyboard or clipboard. Use it for work that needs none of the
-  user's own windows. It has its own home folder; `guictl sandbox push
-  <file>` copies a file in and prints its path there, `guictl sandbox pull
-  <path> <file>` copies one out. Files you name in a command (screenshot
-  --output, clipboard images) are handled for you.
+- If `guictl sandbox list` shows a sandbox "running", the user has set up a
+  separate, invisible desktop for agents. There can be several, by name;
+  use the one the user gave you (GUICTL_SANDBOX may already name it). Put
+  --sandbox=NAME on a command (or on a whole batch) to run it there; a bare
+  --sandbox picks GUICTL_SANDBOX's, or the only one. Nothing you do there
+  reaches the user's screen, mouse, keyboard or clipboard. Use it for work
+  that needs none of the user's own windows. It has its own home folder;
+  `guictl --sandbox=NAME sandbox push <file>` copies a file in and prints
+  its path there, `guictl --sandbox=NAME sandbox pull <path> <file>` copies
+  one out. Files you name in a command (screenshot --output, clipboard
+  images) are handled for you.
 "#;
 
 const GUIDE_GNOME: &str = r#"ON THIS SYSTEM (Linux, GNOME on Wayland)
@@ -105,6 +113,17 @@ const GUIDE_GNOME: &str = r#"ON THIS SYSTEM (Linux, GNOME on Wayland)
   and the positions shift. GNOME normally adds and removes workspaces
   itself and keeps one empty workspace at the end; `workspace create` then
   hands back that one.
+"#;
+
+const GUIDE_X11: &str = r#"ON THIS SYSTEM (Linux, X11)
+- Nothing needs setting up, and no permission dialog appears: on X11 any
+  program may see the whole screen and send input. `guictl setup` does
+  nothing here.
+- Window ids are X window ids, like 0x03a00004. Workspace ids are their
+  positions, "1" first, so they shift when one before them goes. Only the
+  last workspace can be removed.
+- `window list` never says "not_responding": X11 window managers keep
+  what they find out about frozen programs to themselves.
 "#;
 
 const GUIDE_SHARED: &str = r#"- A key or mouse button can't stay held between two guictl commands. Put
@@ -162,6 +181,16 @@ const GUIDE_KDE_MONITORS: &str = r#"- `system status` prints "idle_ms", how long
   it at 0,0 and move the others instead.
 "#;
 
+const GUIDE_X11_MONITORS: &str = r#"- `screenshot --window` shows a covered window's own contents only while a
+  compositing manager runs, as it does by default on XFCE, Cinnamon and
+  MATE. Without one, the covered parts show what covers them.
+- `system status` prints "idle_ms", how long since the last mouse or
+  keyboard input. Your own `mouse` and `keyboard` commands count too.
+- `monitor set --position` can't be negative: X keeps the desktop's
+  top-left corner at 0,0. To put a monitor left of or above another, place
+  it at 0,0 and move the others instead. `brightness` isn't supported.
+"#;
+
 const GUIDE_GNOME_MONITORS: &str = r#"- `monitor set` lasts until a monitor is plugged in or out or the user
   logs in again; GNOME doesn't save it. `--position` can't be negative:
   GNOME keeps the desktop's top-left corner at 0,0. To put a monitor left
@@ -174,7 +203,10 @@ mod tests {
 
     #[test]
     fn every_guide_part_fits_a_terminal() {
-        for part in [GUIDE_KDE, GUIDE_GNOME, GUIDE_SHARED, GUIDE_KDE_MONITORS, GUIDE_GNOME_MONITORS] {
+        for part in [
+            GUIDE_KDE, GUIDE_GNOME, GUIDE_X11, GUIDE_SHARED, GUIDE_KDE_MONITORS, GUIDE_GNOME_MONITORS,
+            GUIDE_X11_MONITORS,
+        ] {
             assert!(part.ends_with('\n'));
             for line in part.lines() {
                 assert!(line.chars().count() <= 80, "longer than 80 columns: {line}");

@@ -96,6 +96,9 @@ fn monitor_info(output: &Value) -> MonitorInfo {
 }
 
 pub fn list() -> Result<Vec<MonitorInfo>, CmdError> {
+    if super::gnome::is_x11() {
+        return super::x11::monitor::list();
+    }
     if super::gnome::is_gnome() {
         return super::mutter::list();
     }
@@ -166,6 +169,10 @@ pub fn set(
     make_primary: bool,
     enabled: Option<bool>,
 ) -> Result<(), CmdError> {
+    if super::gnome::is_x11() {
+        let position = position.map(|spec| parse_pair(spec, ',', "--position")).transpose()?;
+        return super::x11::monitor::set(id, resolution, refresh_rate, rotation, position, make_primary, enabled);
+    }
     if super::gnome::is_gnome() {
         let position = position.map(|spec| parse_pair(spec, ',', "--position")).transpose()?;
         return super::mutter::set(id, resolution, refresh_rate, rotation, position, make_primary, enabled);
@@ -219,6 +226,9 @@ pub fn set(
 /// an excluded output went dark with the rest, so with more than one monitor
 /// attached this refuses rather than blank them all.
 pub fn power(id: &str, on: bool) -> Result<(), CmdError> {
+    if super::gnome::is_x11() {
+        return super::x11::monitor::power(id, on);
+    }
     if super::gnome::is_gnome() {
         return super::mutter::power(id, on);
     }

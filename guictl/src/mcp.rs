@@ -534,8 +534,8 @@ const INSTRUCTIONS_PREFACE: &str = "This server runs guictl commands on the comp
 Call the `guictl` tool with a command's arguments as a list, e.g. {\"args\": [\"window\", \"list\"]}; \
 add \"--help\" to see a command's flags. A failed command comes back as a tool error holding \
 {\"error\":{\"code\",\"message\"}}. `screenshot` without --output returns the image itself. \
-To act in the sandbox desktop (see the guide), start `args` with \"--sandbox\", or give guictl_batch \
-\"sandbox\": true. \
+To act in a sandbox desktop (see the guide), start `args` with \"--sandbox=NAME\" (or a bare \"--sandbox\" \
+when there is only one), or give guictl_batch \"sandbox\": \"NAME\" (or true). \
 Everything the guide below says about commands, stdout, and exit codes applies to these tool results.\n\n";
 
 fn initialize(params: &Value) -> Value {
@@ -568,7 +568,7 @@ fn tools() -> Value {
 [\"mouse\",\"click\",\"640\",\"400\"], [\"keyboard\",\"type\",\"hello world\"]. \
 Append \"--help\" to any command for its flags. Read the server's instructions, or run [\"guide\"], \
 before driving the desktop. `screenshot` without --output returns the picture as an image; \
-add --scale 0.5 on large desktops. Start `args` with \"--sandbox\" to run the command in the \
+add --scale 0.5 on large desktops. Start `args` with \"--sandbox=NAME\" to run the command in that \
 sandbox desktop instead of on the user's screen.\n\nCommands:{commands}"
             ),
             "inputSchema": {
@@ -603,8 +603,8 @@ are skipped as soon as someone touches the mouse or keyboard.",
                         "description": "Skip the remaining steps once someone uses the mouse or keyboard",
                     },
                     "sandbox": {
-                        "type": "boolean",
-                        "description": "Run the whole batch in the sandbox desktop instead of on the user's screen",
+                        "type": ["string", "boolean"],
+                        "description": "Run the whole batch in the sandbox desktop of this name instead of on the user's screen; true for the only one there is",
                     },
                 },
                 "required": ["steps"],
@@ -627,7 +627,12 @@ fn call_tool(params: &Value, worker: &Worker) -> Result<Value, (i64, String)> {
                 return Ok(tool_error(&CmdError::invalid_args("`steps` must be a list of argument lists")));
             };
             let stop_on_user_input = arguments["stop_on_user_input"].as_bool().unwrap_or(false);
-            Ok(run_batch(steps, stop_on_user_input, arguments["sandbox"].as_bool().unwrap_or(false), worker))
+            let sandbox = match &arguments["sandbox"] {
+                Value::Bool(true) => Some(None),
+                Value::String(name) => Some(Some(name.clone())),
+                _ => None,
+            };
+            Ok(run_batch(steps, stop_on_user_input, sandbox, worker))
         }
         _ => Err((-32602, format!("unknown tool: {name}"))),
     }
@@ -681,11 +686,18 @@ fn run_command(argv: Vec<String>, worker: &Worker) -> Value {
         Err(Err(e)) => return tool_error(&e),
     };
     // `sandbox` itself and the guide are answered here, like on the command line.
-    if cli.sandbox && !matches!(cli.command, Command::Sandbox(_) | Command::Guide) {
-        return run_in_sandbox(argv, &cli.command);
+    if let Some(selected) = &cli.sandbox
+        && !matches!(cli.command, Command::Sandbox(_) | Command::Guide)
+    {
+        return run_in_sandbox(argv, &cli.command, selected.as_deref());
     }
     match cli.command {
         Command::Guide => text_result(crate::guide::text()),
+        // Over a socket, or failing for want of root, so not on the worker.
+        Command::Sandbox(cmd) => match commands::sandbox(cmd, cli.sandbox.flatten().as_deref()) {
+            Ok(value) => text_result(value.to_string()),
+            Err(e) => tool_error(&e),
+        },
         Command::Screenshot(args) if args.output.is_none() => {
             match on_worker(worker, move || commands::capture(&args)).and_then(|r| r) {
                 Ok((width, height, png, origin)) => {
@@ -709,14 +721,14 @@ fn run_command(argv: Vec<String>, worker: &Worker) -> Value {
 /// A command for the sandbox's server rather than this desktop. It goes
 /// over a socket, so it doesn't wait for the worker.
 #[cfg(all(target_os = "linux", not(guictl_stub)))]
-fn run_in_sandbox(argv: Vec<String>, command: &Command) -> Value {
+fn run_in_sandbox(argv: Vec<String>, command: &Command, selected: Option<&str>) -> Value {
     let mut argv = crate::sandbox::without_flag(argv);
     if matches!(command, Command::Screenshot(ScreenshotArgs { output: None, .. })) {
         // Fetched like a screenshot to stdout, so it comes back as an image.
         let end = argv.iter().position(|a| a == "--").unwrap_or(argv.len());
         argv.splice(end..end, ["--output".to_owned(), "-".to_owned()]);
     }
-    match crate::sandbox::run_one(&argv) {
+    match crate::sandbox::run_one(&argv, selected) {
         Ok((mut info, Some(png))) => {
             if let Some(info) = info.as_object_mut() {
                 info.remove("path");
@@ -729,34 +741,35 @@ fn run_in_sandbox(argv: Vec<String>, command: &Command) -> Value {
 }
 
 #[cfg(not(all(target_os = "linux", not(guictl_stub))))]
-fn run_in_sandbox(_argv: Vec<String>, _command: &Command) -> Value {
+fn run_in_sandbox(_argv: Vec<String>, _command: &Command, _selected: Option<&str>) -> Value {
     tool_error(&CmdError::unsupported("the sandbox is only available on Linux with KDE Plasma"))
 }
 
 #[cfg(all(target_os = "linux", not(guictl_stub)))]
-fn batch_in_sandbox(steps: Vec<Vec<String>>) -> CmdResult {
-    crate::sandbox::run_steps(steps)
+fn batch_in_sandbox(steps: Vec<Vec<String>>, selected: Option<&str>) -> CmdResult {
+    crate::sandbox::run_steps(steps, selected)
 }
 
 #[cfg(not(all(target_os = "linux", not(guictl_stub))))]
-fn batch_in_sandbox(_steps: Vec<Vec<String>>) -> CmdResult {
+fn batch_in_sandbox(_steps: Vec<Vec<String>>, _selected: Option<&str>) -> CmdResult {
     Err(CmdError::unsupported("the sandbox is only available on Linux with KDE Plasma"))
 }
 
-fn run_batch(steps: Vec<Vec<String>>, stop_on_user_input: bool, sandbox: bool, worker: &Worker) -> Value {
+/// `sandbox` is `Some` to run the batch in a sandbox, with its name if one was given.
+fn run_batch(steps: Vec<Vec<String>>, stop_on_user_input: bool, sandbox: Option<Option<String>>, worker: &Worker) -> Value {
     // Steps that don't parse are reported by the batch itself, in place.
     for argv in &steps {
         if let Some(Err(e)) = commands::parse_step(argv).ok().map(|cli| check_allowed(&cli.command)) {
             return tool_error(&e);
         }
     }
-    let result = if sandbox {
+    let result = if let Some(selected) = sandbox {
         if stop_on_user_input {
             return tool_error(&CmdError::invalid_args(
                 "stop_on_user_input has nothing to watch in the sandbox: nobody uses its mouse or keyboard",
             ));
         }
-        Ok(batch_in_sandbox(steps))
+        Ok(batch_in_sandbox(steps, selected.as_deref()))
     } else {
         batch_here(steps, stop_on_user_input, worker)
     };
@@ -858,6 +871,7 @@ mod tests {
         assert!(refused(&["--sandbox", "screenshot", "--output", "-"]));
         assert!(refused(&["sandbox", "serve"]));
         assert!(!refused(&["--sandbox", "window", "list"]));
+        assert!(!refused(&["--sandbox=agent", "window", "list"]));
         assert!(!refused(&["window", "list"]));
         assert!(!refused(&["screenshot"]));
         assert!(matches!(parse(&["window".into(), "--help".into()]), Err(Ok(_))));

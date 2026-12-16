@@ -1,4 +1,4 @@
-use super::portal;
+use super::{gnome, portal, x11};
 use crate::output::CmdError;
 
 #[derive(Clone, Copy)]
@@ -91,6 +91,12 @@ fn key_code(name: &str) -> Result<Key, CmdError> {
 }
 
 fn send(key: Key, down: bool) -> Result<(), CmdError> {
+    if gnome::is_x11() {
+        return match key {
+            Key::Code(code) => x11::input::evdev_key(code, down),
+            Key::Sym(sym) => x11::input::keysym(sym, down),
+        };
+    }
     let session = portal::session()?;
     match key {
         Key::Code(code) => session.keyboard_keycode(code, down),
@@ -103,8 +109,9 @@ fn tap(key: Key) -> Result<(), CmdError> {
     send(key, false)
 }
 
-/// Types by keysym: KWin presses whichever key (and Shift level) produces
-/// each character, and lends a spare key to one the layout doesn't have.
+/// Types by keysym: KWin, or guictl itself on X11, presses whichever key (and
+/// Shift level) produces each character, and lends a spare key to one the
+/// layout doesn't have.
 pub fn type_text(text: &str) -> Result<(), CmdError> {
     super::system::check_unlocked()?;
     for c in text.chars() {

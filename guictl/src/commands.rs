@@ -65,11 +65,19 @@ pub fn dispatch(command: Command) -> CmdResult {
             Ok(serde_json::to_value(created).unwrap())
         }
         Command::Mcp(cmd) => crate::mcp::run(cmd),
-        #[cfg(all(target_os = "linux", not(guictl_stub)))]
-        Command::Sandbox(cmd) => crate::sandbox::run(cmd),
-        #[cfg(not(all(target_os = "linux", not(guictl_stub))))]
-        Command::Sandbox(_) => Err(CmdError::unsupported("the sandbox is only available on Linux with KDE Plasma")),
+        Command::Sandbox(cmd) => sandbox(cmd, None),
     }
+}
+
+/// A `sandbox` command; `selected` is the name given with `--sandbox=NAME`.
+#[cfg(all(target_os = "linux", not(guictl_stub)))]
+pub fn sandbox(cmd: crate::cli::SandboxCmd, selected: Option<&str>) -> CmdResult {
+    crate::sandbox::run(cmd, selected)
+}
+
+#[cfg(not(all(target_os = "linux", not(guictl_stub))))]
+pub fn sandbox(_cmd: crate::cli::SandboxCmd, _selected: Option<&str>) -> CmdResult {
+    Err(CmdError::unsupported("the sandbox is only available on Linux with KDE Plasma"))
 }
 
 /// Where coordinates given with `--window` / `--monitor` are measured from:
@@ -833,8 +841,8 @@ pub(crate) fn parse_step(argv: &[String]) -> Result<Cli, CmdError> {
     let cli = Cli::try_parse_from(std::iter::once("guictl").chain(argv.iter().map(String::as_str)))
         .map_err(|e| CmdError::invalid_args(e.to_string()))?;
     // Run here, a step would act on the user's desktop instead.
-    if cli.sandbox {
-        return Err(CmdError::invalid_args("--sandbox goes on the whole batch (`guictl --sandbox batch`, or \"sandbox\": true on the MCP batch tool), not on one of its steps"));
+    if cli.sandbox.is_some() {
+        return Err(CmdError::invalid_args("--sandbox goes on the whole batch (`guictl --sandbox=NAME batch`, or \"sandbox\": \"NAME\" on the MCP batch tool), not on one of its steps"));
     }
     #[cfg(all(windows, not(guictl_stub)))]
     if cli.elevate {

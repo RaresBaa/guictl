@@ -1,4 +1,4 @@
-use super::{dbus, gnome, kwin};
+use super::{dbus, gnome, kwin, x11};
 use crate::output::CmdError;
 use crate::platform::Screenshot;
 use image::{Rgba, RgbaImage};
@@ -117,10 +117,41 @@ fn capture_gnome(target: &Target, cursor: bool) -> Result<RgbaImage, CmdError> {
     Ok(image::imageops::resize(&img, w, h, image::imageops::FilterType::Triangle))
 }
 
+/// Reads the pixels from the X server, which lets any client.
+fn capture_x11(target: &Target, cursor: bool) -> Result<RgbaImage, CmdError> {
+    let (x, y, w, h) = match target {
+        Target::Workspace => {
+            let monitors = super::monitor::list()?;
+            let attached = || monitors.iter().filter(|m| m.attached);
+            let left = attached().map(|m| m.x).min().unwrap_or(0);
+            let top = attached().map(|m| m.y).min().unwrap_or(0);
+            let right = attached().map(|m| m.x + m.width).max().unwrap_or(0);
+            let bottom = attached().map(|m| m.y + m.height).max().unwrap_or(0);
+            (left, top, right - left, bottom - top)
+        }
+        Target::Monitor(id) => {
+            let m = super::monitor::find(id)?;
+            (m.x, m.y, m.width, m.height)
+        }
+        Target::Window(id) => {
+            let handle = super::window::parse_id(id)?;
+            return x11::capture::window(handle as u32, cursor);
+        }
+        Target::Region(r) => (r.x, r.y, r.w, r.h),
+    };
+    if w <= 0 || h <= 0 {
+        return Err(CmdError::os("there is no attached monitor to capture"));
+    }
+    x11::capture::area(x, y, w, h, cursor)
+}
+
 /// Captures through KWin's own `ScreenShot2` interface: it hands back raw
 /// pixels over a pipe with no interactive picker (unlike the XDG screenshot
 /// portal), and can capture a window's contents even when it's covered.
 fn capture(target: &Target, cursor: bool) -> Result<RgbaImage, CmdError> {
+    if gnome::is_x11() {
+        return capture_x11(target, cursor);
+    }
     if gnome::is_gnome() {
         return capture_gnome(target, cursor);
     }

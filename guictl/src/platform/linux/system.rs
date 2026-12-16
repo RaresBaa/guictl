@@ -35,28 +35,43 @@ pub fn open(target: &str) -> Result<(), CmdError> {
         .map_err(|e| CmdError::os(format!("could not run xdg-open: {e}")))
 }
 
-/// The screen saver's name, object and interface. GNOME's stand-in for the
-/// freedesktop one only does inhibition, so lock state goes to its own.
-fn screensaver() -> (&'static str, &'static str, &'static str) {
-    if super::gnome::is_gnome() {
-        ("org.gnome.ScreenSaver", "/org/gnome/ScreenSaver", "org.gnome.ScreenSaver")
-    } else {
-        ("org.freedesktop.ScreenSaver", "/ScreenSaver", "org.freedesktop.ScreenSaver")
+type ScreenSaver = (&'static str, &'static str, &'static str);
+
+/// The screen savers to ask, by name, object and interface, until one
+/// answers. GNOME's stand-in for the freedesktop one only does inhibition,
+/// so lock state goes to its own; X11 desktops each have their own too,
+/// and some there offer the freedesktop name for inhibition alone.
+fn screensavers() -> &'static [ScreenSaver] {
+    const FREEDESKTOP: ScreenSaver = ("org.freedesktop.ScreenSaver", "/ScreenSaver", "org.freedesktop.ScreenSaver");
+    match super::gnome::desktop() {
+        super::gnome::Desktop::Gnome => &[("org.gnome.ScreenSaver", "/org/gnome/ScreenSaver", "org.gnome.ScreenSaver")],
+        super::gnome::Desktop::Kde => &[FREEDESKTOP],
+        super::gnome::Desktop::X11 => &[
+            ("org.xfce.ScreenSaver", "/org/xfce/ScreenSaver", "org.xfce.ScreenSaver"),
+            ("org.mate.ScreenSaver", "/org/mate/ScreenSaver", "org.mate.ScreenSaver"),
+            ("org.cinnamon.ScreenSaver", "/org/cinnamon/ScreenSaver", "org.cinnamon.ScreenSaver"),
+            FREEDESKTOP,
+        ],
     }
 }
 
+/// Calls `method` on the first screen saver that has it.
+fn call_screensaver(method: &str) -> Result<zbus::Message, CmdError> {
+    let conn = dbus::session()?;
+    let mut first_err = None;
+    for (service, path, interface) in screensavers() {
+        match conn.call_method(Some(*service), *path, Some(*interface), method, &()) {
+            Ok(reply) => return Ok(reply),
+            Err(e) => {
+                first_err.get_or_insert(e);
+            }
+        }
+    }
+    Err(dbus::err(first_err.expect("at least one screen saver to ask")))
+}
+
 pub fn lock() -> Result<(), CmdError> {
-    let (service, path, interface) = screensaver();
-    dbus::session()?
-        .call_method(
-            Some(service),
-            path,
-            Some(interface),
-            "Lock",
-            &(),
-        )
-        .map(|_| ())
-        .map_err(dbus::err)
+    call_screensaver("Lock").map(|_| ())
 }
 
 pub fn sleep() -> Result<(), CmdError> {
@@ -86,25 +101,21 @@ pub(super) fn check_unlocked() -> Result<(), CmdError> {
 }
 
 fn is_locked() -> Result<bool, CmdError> {
-    let (service, path, interface) = screensaver();
-    dbus::session()?
-        .call_method(
-            Some(service),
-            path,
-            Some(interface),
-            "GetActive",
-            &(),
-        )
-        .and_then(|reply| reply.body().deserialize())
-        .map_err(dbus::err)
+    call_screensaver("GetActive")?.body().deserialize().map_err(dbus::err)
 }
 
 /// Whether the screen is locked, and for how long nobody has used the mouse
-/// or keyboard: from Mutter on GNOME, from guictl's own tracker on Plasma
-/// (see `idle`), which knows nothing until the user has touched something
-/// since it started.
+/// or keyboard: from Mutter on GNOME, from the X server on X11, from
+/// guictl's own tracker on Plasma (see `idle`), which knows nothing until
+/// the user has touched something since it started.
 pub fn status() -> Result<(bool, Option<u64>), CmdError> {
-    let idle = if super::gnome::is_gnome() { gnome_idle_ms().ok() } else { super::idle::idle_ms() };
+    let idle = if super::gnome::is_x11() {
+        super::x11::input::idle_ms().ok()
+    } else if super::gnome::is_gnome() {
+        gnome_idle_ms().ok()
+    } else {
+        super::idle::idle_ms()
+    };
     Ok((is_locked()?, idle))
 }
 

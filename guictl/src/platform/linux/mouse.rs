@@ -1,8 +1,11 @@
-use super::{gnome, kwin, portal};
+use super::{gnome, kwin, portal, x11};
 use crate::cli::{MouseButton, ScrollDirection};
 use crate::output::CmdError;
 
 pub fn position() -> Result<(i32, i32), CmdError> {
+    if gnome::is_x11() {
+        return x11::input::position();
+    }
     let value = if gnome::is_gnome() {
         gnome::call("cursor", serde_json::Value::Null)?
     } else {
@@ -18,6 +21,9 @@ pub fn position() -> Result<(i32, i32), CmdError> {
 /// where the cursor ended up, repeating if something scaled the motion.
 pub fn move_to(x: i32, y: i32) -> Result<(), CmdError> {
     super::system::check_unlocked()?;
+    if gnome::is_x11() {
+        return x11::input::move_to(x, y);
+    }
     let session = portal::session()?;
     let mut last = None;
     for _ in 0..6 {
@@ -41,12 +47,27 @@ fn button_code(button: MouseButton) -> i32 {
     }
 }
 
+/// X's own numbering.
+fn x11_button(button: MouseButton) -> u8 {
+    match button {
+        MouseButton::Left => 1,
+        MouseButton::Middle => 2,
+        MouseButton::Right => 3,
+    }
+}
+
 pub fn press(button: MouseButton) -> Result<(), CmdError> {
     super::system::check_unlocked()?;
+    if gnome::is_x11() {
+        return x11::input::button(x11_button(button), true);
+    }
     portal::session()?.pointer_button(button_code(button), true)
 }
 
 pub fn release(button: MouseButton) -> Result<(), CmdError> {
+    if gnome::is_x11() {
+        return x11::input::button(x11_button(button), false);
+    }
     portal::session()?.pointer_button(button_code(button), false)
 }
 
@@ -63,6 +84,20 @@ pub fn click(button: MouseButton, double: bool, at: Option<(i32, i32)>) -> Resul
 
 pub fn scroll(amount: i32, direction: ScrollDirection) -> Result<(), CmdError> {
     super::system::check_unlocked()?;
+    if gnome::is_x11() {
+        // A wheel step is a click of buttons 4 to 7.
+        let wheel = match direction {
+            ScrollDirection::Up => 4,
+            ScrollDirection::Down => 5,
+            ScrollDirection::Left => 6,
+            ScrollDirection::Right => 7,
+        };
+        for _ in 0..amount.max(0) {
+            x11::input::button(wheel, true)?;
+            x11::input::button(wheel, false)?;
+        }
+        return Ok(());
+    }
     let (axis, steps) = match direction {
         ScrollDirection::Up => (0, -amount),
         ScrollDirection::Down => (0, amount),

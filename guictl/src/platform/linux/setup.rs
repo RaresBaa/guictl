@@ -114,6 +114,12 @@ fn run_gnome() -> Result<Value, CmdError> {
 }
 
 pub fn run() -> Result<Value, CmdError> {
+    if gnome::is_x11() {
+        return Ok(json!({
+            "ok": true,
+            "note": "Nothing to set up: X11 lets any program take screenshots and send input without asking.",
+        }));
+    }
     if gnome::is_gnome() {
         return run_gnome();
     }

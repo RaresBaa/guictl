@@ -1,4 +1,4 @@
-use super::gnome;
+use super::{gnome, x11};
 use super::kwin::{self, js_str};
 use super::window::WindowHandle;
 use crate::output::CmdError;
@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Serialize, Deserialize)]
 pub struct WorkspaceInfo {
     /// KWin's UUID for the virtual desktop; on GNOME, which gives workspaces
-    /// no id, one guictl's extension assigns ("ws3"), kept until logout.
+    /// no id, one guictl's extension assigns ("ws3"), kept until logout; on
+    /// X11, the position.
     pub id: String,
     pub name: String,
     /// 1-based position, as shown in the pager.
@@ -45,6 +46,9 @@ fn gnome_action(action: &str, args: serde_json::Value) -> Result<serde_json::Val
 }
 
 pub fn list() -> Result<Vec<WorkspaceInfo>, CmdError> {
+    if gnome::is_x11() {
+        return x11::workspace::list();
+    }
     if gnome::is_gnome() {
         return parse(gnome_action("list", serde_json::Value::Null)?);
     }
@@ -53,6 +57,9 @@ pub fn list() -> Result<Vec<WorkspaceInfo>, CmdError> {
 
 /// KWin moves its windows to another desktop.
 pub fn remove(id: &str) -> Result<(), CmdError> {
+    if gnome::is_x11() {
+        return x11::workspace::remove(id);
+    }
     if list()?.len() == 1 {
         return Err(CmdError::invalid_args("can't remove the only workspace"));
     }
@@ -67,6 +74,9 @@ pub fn remove(id: &str) -> Result<(), CmdError> {
 /// workspaces (GNOME's default) the empty one it keeps at the end is the
 /// new workspace.
 pub fn create(name: Option<&str>) -> Result<WorkspaceInfo, CmdError> {
+    if gnome::is_x11() {
+        return x11::workspace::create(name);
+    }
     if gnome::is_gnome() {
         return parse(gnome_action("create", serde_json::json!({ "name": name.unwrap_or("") }))?);
     }
@@ -78,6 +88,9 @@ pub fn create(name: Option<&str>) -> Result<WorkspaceInfo, CmdError> {
 
 /// `id` is a workspace id from `list`, or its 1-based index.
 pub fn switch(id: &str) -> Result<(), CmdError> {
+    if gnome::is_x11() {
+        return x11::workspace::switch(id);
+    }
     if gnome::is_gnome() {
         return gnome_action("switch", serde_json::json!({ "id": id })).map(|_| ());
     }
@@ -85,6 +98,9 @@ pub fn switch(id: &str) -> Result<(), CmdError> {
 }
 
 pub fn send_window(window: WindowHandle, id: &str) -> Result<(), CmdError> {
+    if gnome::is_x11() {
+        return x11::workspace::send_window(window, id);
+    }
     if gnome::is_gnome() {
         return gnome::call(
             "window",

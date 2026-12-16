@@ -1,11 +1,12 @@
-use super::gnome;
+use super::{gnome, x11};
 use super::kwin::{self, js_str};
 use crate::cli::WindowState;
 use crate::output::CmdError;
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 
-/// KWin's internal window UUID, or Mutter's numeric window id on GNOME. Kept
+/// KWin's internal window UUID, Mutter's numeric window id on GNOME, or the
+/// X window id on X11. Kept
 /// as a number rather than a string so the handle is `Copy`, like `HWND` on
 /// Windows.
 pub type WindowHandle = u128;
@@ -42,26 +43,26 @@ pub struct WindowInfo {
 }
 
 #[derive(Deserialize)]
-struct RawWindow {
-    id: String,
-    title: String,
-    class: String,
-    pid: i64,
-    x: i32,
-    y: i32,
-    w: i32,
-    h: i32,
-    state: String,
-    monitor: String,
-    z: i64,
-    listed: bool,
-    active: bool,
+pub(super) struct RawWindow {
+    pub(super) id: String,
+    pub(super) title: String,
+    pub(super) class: String,
+    pub(super) pid: i64,
+    pub(super) x: i32,
+    pub(super) y: i32,
+    pub(super) w: i32,
+    pub(super) h: i32,
+    pub(super) state: String,
+    pub(super) monitor: String,
+    pub(super) z: i64,
+    pub(super) listed: bool,
+    pub(super) active: bool,
     #[serde(default)]
-    owner: String,
+    pub(super) owner: String,
     #[serde(default)]
-    modal: bool,
+    pub(super) modal: bool,
     #[serde(default)]
-    unresponsive: bool,
+    pub(super) unresponsive: bool,
 }
 
 /// A window as guictl's GNOME Shell extension describes it.
@@ -143,6 +144,9 @@ fn gnome_describe(handle: WindowHandle) -> Result<GnomeWindow, CmdError> {
 
 /// The window's current state, through whichever desktop runs it.
 fn describe(handle: WindowHandle) -> Result<RawWindow, CmdError> {
+    if gnome::is_x11() {
+        return x11::window::describe(handle);
+    }
     if gnome::is_gnome() {
         return Ok(gnome_describe(handle)?.into_raw(&[]));
     }
@@ -236,7 +240,9 @@ fn matches_app(w: &WindowInfo, app: &str) -> bool {
 /// With `include_active`, the active window is included even if it isn't a
 /// listable kind.
 fn snapshot(include_active: bool) -> Result<Vec<(WindowInfo, bool)>, CmdError> {
-    let mut raw: Vec<RawWindow> = if gnome::is_gnome() {
+    let mut raw: Vec<RawWindow> = if gnome::is_x11() {
+        x11::window::all()?
+    } else if gnome::is_gnome() {
         gnome_windows()?
     } else {
         parse(kwin::run(&format!("{PRELUDE}\nreturn workspace.windowList().map(describe);"))?)?
@@ -275,6 +281,9 @@ pub fn active() -> Result<WindowInfo, CmdError> {
 }
 
 pub(crate) fn parse_id(id: &str) -> Result<WindowHandle, CmdError> {
+    if gnome::is_x11() {
+        return x11::window::parse_id(id);
+    }
     if gnome::is_gnome() {
         return id
             .trim()
@@ -286,6 +295,9 @@ pub(crate) fn parse_id(id: &str) -> Result<WindowHandle, CmdError> {
 }
 
 pub(crate) fn format_id(handle: WindowHandle) -> String {
+    if gnome::is_x11() {
+        return x11::window::format_id(handle as u32);
+    }
     if gnome::is_gnome() {
         return handle.to_string();
     }
@@ -368,6 +380,9 @@ pub(super) struct WithPopups {
 /// Under XWayland a popup names no owner, so it goes with its process's active
 /// window: the one a person must be using for a menu to stay open.
 pub(super) fn with_popups(handle: WindowHandle) -> Result<WithPopups, CmdError> {
+    if gnome::is_x11() {
+        return x11::window::with_popups(handle);
+    }
     if gnome::is_gnome() {
         #[derive(Deserialize)]
         struct Reply {
@@ -411,6 +426,9 @@ pub(super) struct ClientArea {
 /// own title bar and shadow (GTK, Firefox) the surface reaches past the frame;
 /// for one KWin decorates it's the contents without title bar and borders.
 pub(super) fn client_area(handle: WindowHandle) -> Result<ClientArea, CmdError> {
+    if gnome::is_x11() {
+        return x11::window::client_area(handle);
+    }
     if gnome::is_gnome() {
         let w = gnome_describe(handle)?;
         return Ok(ClientArea {
@@ -438,6 +456,9 @@ return { pid: w.pid, title: w.caption, x: Math.round(b.x), y: Math.round(b.y),
 }
 
 pub fn focus(handle: WindowHandle) -> Result<(), CmdError> {
+    if gnome::is_x11() {
+        return x11::window::focus(handle);
+    }
     if gnome::is_gnome() {
         return gnome_action(handle, "focus", serde_json::Value::Null).map(|_| ());
     }
@@ -476,6 +497,10 @@ fn settle(handle: WindowHandle, done: impl Fn(&RawWindow) -> bool) -> Result<(),
 }
 
 pub fn move_window(handle: WindowHandle, x: i32, y: i32) -> Result<(), CmdError> {
+    if gnome::is_x11() {
+        x11::window::move_resize(handle, Some((x, y)), None)?;
+        return settle(handle, |w| (w.x, w.y) == (x, y));
+    }
     if gnome::is_gnome() {
         gnome_action(handle, "move", serde_json::json!({ "x": x, "y": y }))?;
         return settle(handle, |w| (w.x, w.y) == (x, y));
@@ -490,6 +515,10 @@ pub fn move_window(handle: WindowHandle, x: i32, y: i32) -> Result<(), CmdError>
 }
 
 pub fn resize_window(handle: WindowHandle, w: i32, h: i32) -> Result<(), CmdError> {
+    if gnome::is_x11() {
+        x11::window::move_resize(handle, None, Some((w, h)))?;
+        return settle(handle, |raw| (raw.w, raw.h) == (w, h));
+    }
     if gnome::is_gnome() {
         gnome_action(handle, "resize", serde_json::json!({ "w": w, "h": h }))?;
         return settle(handle, |raw| (raw.w, raw.h) == (w, h));
@@ -512,7 +541,9 @@ pub fn set_state(handle: WindowHandle, state: WindowState) -> Result<(), CmdErro
         }
         WindowState::Fullscreen => ("w.minimized = false;\nw.fullScreen = true;", "fullscreen"),
     };
-    if gnome::is_gnome() {
+    if gnome::is_x11() {
+        x11::window::set_state(handle, state)?;
+    } else if gnome::is_gnome() {
         let name = match state {
             WindowState::Minimize => "minimize",
             WindowState::Maximize => "maximize",
@@ -527,6 +558,9 @@ pub fn set_state(handle: WindowHandle, state: WindowState) -> Result<(), CmdErro
 }
 
 pub fn close(handle: WindowHandle) -> Result<(), CmdError> {
+    if gnome::is_x11() {
+        return x11::window::close(handle);
+    }
     if gnome::is_gnome() {
         return gnome_action(handle, "close", serde_json::Value::Null).map(|_| ());
     }
@@ -553,6 +587,9 @@ pub fn kill(handle: WindowHandle) -> Result<u32, CmdError> {
 }
 
 pub fn pin(handle: WindowHandle, on: bool) -> Result<(), CmdError> {
+    if gnome::is_x11() {
+        return x11::window::pin(handle, on);
+    }
     if gnome::is_gnome() {
         return gnome_action(handle, "pin", serde_json::json!({ "on": on })).map(|_| ());
     }

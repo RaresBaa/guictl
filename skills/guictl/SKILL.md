@@ -1,6 +1,6 @@
 ---
 name: guictl
-description: See and control this computer's desktop GUI with the guictl command-line tool - take screenshots, read text on screen (OCR), click, type, press keys, manage windows, press buttons and fill fields in other applications, pick menu items, handle dialogs, change volume, monitors and the clipboard. Use when a task needs a desktop application that has no command-line or API alternative, when asked to look at the screen, or when asked to operate a GUI program on Windows, KDE Plasma or GNOME (Wayland).
+description: See and control this computer's desktop GUI with the guictl command-line tool - take screenshots, read text on screen (OCR), click, type, press keys, manage windows, press buttons and fill fields in other applications, pick menu items, handle dialogs, change volume, monitors and the clipboard. Use when a task needs a desktop application that has no command-line or API alternative, when asked to look at the screen, or when asked to operate a GUI program on Windows, KDE Plasma or GNOME (Wayland), or an X11 desktop such as XFCE.
 ---
 
 # guictl
@@ -23,14 +23,17 @@ one-off that prints one JSON object and exits.
    may need to run `guictl setup` once; tell them. On GNOME, a command that
    fails saying guictl's GNOME Shell extension is not running needs the
    same `guictl setup`, and then the user has to log out and back in once.
-4. On Linux with KDE Plasma, run `guictl sandbox status`. If it shows
-   `"running": true`, the user has set up a sandbox: a separate, invisible desktop
-   for agents. Putting `--sandbox` on a command, or on a whole `batch`, runs
-   it there, away from the user's screen, mouse, keyboard and clipboard.
-   `guictl sandbox push <file>` copies a file in and prints its path there;
-   `guictl sandbox pull <path> <file>` copies one out. The guide has the
-   details. Creating or deleting the sandbox needs root, so that is for the
-   user to do (`sudo guictl sandbox create`), not you.
+4. On Linux with KDE Plasma, run `guictl sandbox list`. If it shows a sandbox
+   with `"running": true`, the user has set up a separate, invisible desktop
+   for agents. There can be several, each with a name: use the one the user
+   gave you, or the one `GUICTL_SANDBOX` names. Putting `--sandbox=NAME` on a
+   command, or on a whole `batch`, runs it there, away from the user's
+   screen, mouse, keyboard and clipboard (a bare `--sandbox` works when
+   there is only one, or `GUICTL_SANDBOX` is set). `guictl --sandbox=NAME
+   sandbox push <file>` copies a file in and prints its path there;
+   `guictl --sandbox=NAME sandbox pull <path> <file>` copies one out. The
+   guide has the details. Creating or deleting a sandbox needs root, so that
+   is for the user to do (`sudo guictl sandbox create NAME`), not you.
 
 ## The rules that matter most
 

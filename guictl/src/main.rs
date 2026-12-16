@@ -38,9 +38,13 @@ fn main() {
     }
     // `sandbox` itself and the guide run here; everything else is sent to
     // the sandbox's server.
-    if cli.sandbox && !matches!(cli.command, cli::Command::Sandbox(_)) {
+    if let Some(selected) = &cli.sandbox
+        && !matches!(cli.command, cli::Command::Sandbox(_))
+    {
         #[cfg(all(target_os = "linux", not(guictl_stub)))]
-        std::process::exit(sandbox::forward(cli.command, pretty));
+        std::process::exit(sandbox::forward(cli.command, selected.as_deref(), pretty));
+        #[cfg(not(all(target_os = "linux", not(guictl_stub))))]
+        let _ = selected;
         #[cfg(not(all(target_os = "linux", not(guictl_stub))))]
         {
             let err = output::CmdError::unsupported("the sandbox is only available on Linux with KDE Plasma");
@@ -58,7 +62,11 @@ fn main() {
     ) {
         platform::os::idle::ensure_tracker();
     }
-    match commands::dispatch(cli.command) {
+    let outcome = match cli.command {
+        cli::Command::Sandbox(cmd) => commands::sandbox(cmd, cli.sandbox.flatten().as_deref()),
+        command => commands::dispatch(command),
+    };
+    match outcome {
         Ok(value) => {
             output::print_ok(value, pretty);
         }

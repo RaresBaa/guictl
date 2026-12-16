@@ -85,8 +85,9 @@
 
             nativeBuildInputs = [ pkgs.makeWrapper ];
 
-            # The tools guictl runs that a Plasma session doesn't already
-            # provide. They go after the user's PATH, so a system copy wins.
+            # The tools guictl runs that the desktop doesn't already provide
+            # (xclip and xrandr for X11). They go after the user's PATH, so a
+            # system copy wins.
             # kscreen-doctor and kbuildsycoca6 are left to the session, to
             # match the Plasma version that is actually running. Tesseract
             # comes with English only: every language together is about 1 GB.
@@ -131,6 +132,8 @@
                 pkgs.lib.makeBinPath [
                   (pkgs.tesseract.override { enableLanguages = [ "eng" ]; })
                   pkgs.wl-clipboard
+                  pkgs.xclip
+                  pkgs.xrandr
                   pkgs.pulseaudio
                   pkgs.xdg-utils
                 ]
@@ -149,10 +152,12 @@
         }
       );
 
-      # GNOME and Plasma in a VM: see nix/gnome-test.nix and nix/plasma-test.nix.
+      # GNOME, Plasma and XFCE in a VM: see nix/gnome-test.nix,
+      # nix/plasma-test.nix and nix/xfce-test.nix.
       checks = forAllSystems (system: {
         gnome = nixpkgs.legacyPackages.${system}.testers.runNixOSTest (import ./nix/gnome-test.nix { inherit self; });
         plasma = nixpkgs.legacyPackages.${system}.testers.runNixOSTest (import ./nix/plasma-test.nix { inherit self; });
+        xfce = nixpkgs.legacyPackages.${system}.testers.runNixOSTest (import ./nix/xfce-test.nix { inherit self; });
       });
     };
 }
